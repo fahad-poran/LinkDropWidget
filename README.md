@@ -1,93 +1,144 @@
 # LinkDrop Widget
 
-A tiny Windows 10/11 desktop widget for **LinkDrop**: your Messages, Clipboard and Images on the
-desktop, synced with your other devices. Click an item to copy it. It uses about **3–8 MB of RAM**.
+A small note on your Windows desktop that keeps what you copy and send, and shares it with your
+phone and your other computers. Copy something on your PC, and a minute later it's on your phone.
 
 ![screenshot](screenshot.png)
 
-## Install
+- **Messages**: notes and links you send to your own devices
+- **Clipboard**: text you copy is saved here automatically
+- **Images**: pictures you paste or drop on it
 
-Open **PowerShell** and run:
+It's free. Your things are stored in **your own** free Cloudflare account, not on someone else's server.
 
-```powershell
-irm https://raw.githubusercontent.com/fahad-poran/LinkDropWidget/main/install.ps1 | iex
-```
+**Setting it up takes three steps, and you only do them once:**
 
-This installs it to `%LOCALAPPDATA%\Programs\LinkDropWidget`, adds it to the Start Menu, sets it to
-start with Windows and launches it. No admin rights are needed. Run the same command again to update;
-your sign-in and settings are kept.
+1. [Set up your LinkDrop server](#1-set-up-your-linkdrop-server-one-time): about 5 minutes
+2. [Install the widget](#2-install-the-widget): one minute
+3. [Sign in](#3-sign-in): type in what you got in step 1
 
-Or download `LinkDropWidget.exe` from [Releases](https://github.com/fahad-poran/LinkDropWidget/releases/latest)
-and double-click it.
+---
 
-> The exe is not code-signed, so Windows SmartScreen may say "Windows protected your PC". Click
-> **More info → Run anyway**. Antivirus may also ask about it the first time.
+## 1. Set up your LinkDrop server (one time)
 
-**First start:** click **"Click here to sign in"** and enter your LinkDrop server address, your
-passphrase and a name for this PC (how it shows on your other devices, e.g. `Home PC`). If the LinkDrop
-desktop app was set up on this PC before, its sign-in is taken over automatically.
+Your devices need one place on the internet where they all meet. This is your **LinkDrop server**.
+It runs for free on Cloudflare, a big internet company. You don't need to know anything about servers.
 
-## Use
+**You need:**
+- a free **Cloudflare** account: sign up at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up)
+- a free **GitHub** account: sign up at [github.com/signup](https://github.com/signup)
+  (Cloudflare keeps a copy of the server there for you)
 
-- **Tabs:** Messages / Clipboard / Images. Pinned items first, then newest. The mouse wheel scrolls.
-- **Click an item** → copied (text, or the full image).
-- Hover an item for **↗** (open link), **📌** (pin / unpin) and **🗑** (click twice to delete).
-  Right-click an item for the same actions.
-- **Type or paste** in the box and press **Enter** to send it as a Message (Shift+Enter = new line).
-- **Paste image** (or Ctrl+V with an image copied) uploads it, shrunk to at most 2560 px and 1.8 MB.
-  You can also **drop** image files or images from a browser onto the widget.
-- **Saving what you copy:** text and images you copy anywhere show up in Clipboard / Images
-  **straight away** on this PC and reach your other devices within a minute. Copying text that is
-  already in the list moves it to the top instead of adding it twice.
-  Skipped: password-manager secrets, copied files, empty text, text over 20,000 characters and the
-  widget's own copies. **Untick "Save what I copy"** (right-click the widget or the tray icon) before
-  copying something private, especially on a work PC.
-- **Pin icon** (top right) keeps the widget on top of other windows; **⟳** syncs now; the dot shows
-  synced / syncing / offline.
-- Changes you make wait in `%LOCALAPPDATA%\LinkDropWidget\outbox` (clock icon) until the server
-  confirms them, so nothing is lost offline or across restarts.
-- The lists refresh every 60 s and when you click on the widget, **only while it is visible**.
-- **Tray icon** (yellow note): left-click shows / hides; right-click for Save what I copy, Always on
-  top and Exit. On Windows 11 new tray icons hide under **^**; drag it onto the taskbar to keep it visible.
-- Drag the widget anywhere; it remembers where you put it. Right-click it for items to show,
-  Sync now, Start with Windows, Sign out.
+**Then:**
 
-## Sign-in and privacy
+1. Click this button:
 
-- The server address and device name are kept in `HKCU\Software\LinkDropWidget`. The passphrase is
-  stored there **encrypted with Windows DPAPI**, so only your Windows account on this PC can read it.
-- Every request sends the passphrase over HTTPS as `Authorization: Bearer …`.
-- If the passphrase changes on the server, the widget shows **"Passphrase changed – click to sign in
-  again"**. Right-click → **Sign out** forgets it on this PC.
-- Copies made from the widget are marked so clipboard watchers skip them (they also stay out of Win+V
-  history).
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/fahad-poran/LinkDropWidget/tree/main/server)
+
+2. Sign in to Cloudflare if it asks, and connect your GitHub account when it asks.
+3. You'll see a page with a few boxes. You can leave everything as it is, except:
+   - **PASSPHRASE**: make up a passphrase. It works like a password for all your devices. Make it
+     long (for example four random words: `purple-river-tiger-lamp`).
+     **Write it down**, you'll type it on every device.
+4. Click **Create and deploy** (or **Deploy**). Wait a minute or two until it says it's done.
+5. Find your **server address**: in Cloudflare, open **Workers & Pages**, click **linkdrop**.
+   The address looks like this:
+
+   ```
+   https://linkdrop.yourname.workers.dev
+   ```
+
+   Click it: you should see the LinkDrop page. **Write this address down** next to your passphrase.
+
+> The first time you use Workers, Cloudflare may ask you to pick a name for your address
+> (the `yourname` part). Any name is fine.
+
+You now have two things: your **server address** and your **passphrase**. That's all every
+device needs.
+
+## 2. Install the widget
+
+1. Click the **Start** button, type **PowerShell** and open **Windows PowerShell**.
+2. Copy this line, paste it into the blue window (right-click pastes) and press **Enter**:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/fahad-poran/LinkDropWidget/main/install.ps1 | iex
+   ```
+
+3. The widget appears on your desktop. It also starts by itself whenever you turn on the PC.
+   You don't need to be an administrator.
+
+> **"Windows protected your PC"?** The widget is new and not known to Windows yet. Click
+> **More info**, then **Run anyway**. Your antivirus may also ask about it the first time.
+
+Prefer not to use PowerShell? Download **LinkDropWidget.exe** from the
+[latest release](https://github.com/fahad-poran/LinkDropWidget/releases/latest) and double-click it.
+
+## 3. Sign in
+
+Click **"Click here to sign in"** on the widget. Fill in the three boxes:
+
+| Box | What to type |
+|---|---|
+| **Server address** | your address from step 1, like `https://linkdrop.yourname.workers.dev` |
+| **Passphrase** | the passphrase you made up in step 1 |
+| **Name for this PC** | anything, like `Home PC` or `Work laptop`. Your other devices show it next to things you send from here |
+
+Click **Sign in**. Done: the widget remembers this, you won't be asked again.
+
+**If it doesn't work:**
+- **"Wrong passphrase"**: check capital letters and spaces. Forgot it? See
+  [Problems](#problems) below.
+- **"Can't reach that address"**: check the address (it must start with `https://`) and that
+  you're online. Open it in your browser: you should see the LinkDrop page.
+- **"That address isn't a LinkDrop server"**: the address is wrong; copy it again from Cloudflare.
+
+## Add your other devices
+
+Every device uses the **same server address and passphrase**.
+
+- **Another Windows PC**: do steps 2 and 3 on it.
+- **Phone (iPhone or Android)**: open your server address in the browser, type your passphrase and a
+  name like `Phone`. Then add it to your home screen so it opens like an app:
+  iPhone: **Share → Add to Home Screen**; Android: **⋮ → Add to Home screen**.
+- **Mac or any other computer**: open your server address in the browser, the same way.
+
+## Everyday use
+
+- **Click** anything in the list to copy it. Then paste it wherever you like.
+- **Send a note**: type in the box at the top and press **Enter**.
+- **Send a picture**: click **Paste image**, or drag a picture onto the widget.
+- **Everything you copy** on this PC is saved in **Clipboard** and reaches your other devices
+  within a minute. Copying the same thing twice keeps just one, moved to the top.
+- Point at an item to see buttons: **open link**, **pin** (keeps it at the top and never removed),
+  **delete** (click twice).
+- **Copying something private?** Right-click the widget and untick **Save what I copy** first.
+  Passwords from password managers are never saved.
+- Move the widget by dragging it. The **pin** at the top right keeps it above other windows.
+- The small yellow icon near the clock shows or hides the widget. Right-click it to quit.
+
+Each list keeps the newest 100 items; older ones disappear by themselves unless pinned.
+
+## Problems
+
+- **Forgot the passphrase?** In Cloudflare open **Workers & Pages → linkdrop → Settings →
+  Variables and Secrets**, edit **PASSPHRASE** and type a new one. Then sign in again on each
+  device with the new one.
+- **The widget is gone**: open the Start menu and search **LinkDrop Widget**.
+- **Nothing syncs**: the small dot at the top shows whether it's synced, syncing or offline.
+  When offline it keeps your changes and retries by itself. Click **⟳** to try now.
+- **Sign in on this PC again / change server**: right-click the widget → **Sign out**.
 
 ## Uninstall
+
+Open PowerShell (like in step 2) and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/fahad-poran/LinkDropWidget/main/uninstall.ps1 | iex
 ```
 
-Removes the program, sign-in, settings and cache. Your items on the server stay.
+This removes the widget from this PC. Your saved items stay on your server for your other devices.
 
-## Build from source
+---
 
-Needs nothing but Windows (it uses the C# compiler that ships with .NET Framework 4):
-
-```powershell
-.\build.ps1
-```
-
-To test against a local server instead of your real one, point the widget at a JSON file:
-`$env:LINKDROP_WIDGET_CONFIG = 'C:\path\test.json'` with
-`{"server":"http://127.0.0.1:8787","pass":"…","device":"Test"}`. Always rebuild first.
-
-## Why it is so light
-
-- one self-drawn window; the compose box is the only child control; menus exist only while open
-- no web view and no JSON library: HttpWebRequest on one background thread and a small parser
-- `GET /api/items?since=<ver>` answers a few bytes when nothing changed
-- clipboard changes arrive as a Windows message, so it costs nothing between copies
-- thumbnails are cached on disk and kept in memory only at row size, only for rows on screen
-- WebP images (from phones) are decoded with WIC, loaded only the first time a WebP shows up
-- after each sync it hands unused memory back to Windows
+For developers and the curious: [how it works, privacy details and building it yourself](docs/TECHNICAL.md).

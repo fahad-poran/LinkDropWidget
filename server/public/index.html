@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LinkDrop</title>
+<meta name="theme-color" content="#1f2328">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1f2328; --muted: #6a737d; --line: #e3e6ea;
+    --accent: #2f6feb; --pin: #fff4b8; --pin-line: #ecd76a; --ok: #1a7f37; --warn: #bf8700; --bad: #cf222e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181c; --card: #22252b; --text: #e6e8eb; --muted: #9aa1aa; --line: #33373e;
+            --accent: #6ea2ff; --pin: #3b3520; --pin-line: #6b5d23; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 10px 0;
+    border-bottom: 1px solid var(--line); }
+  .bar { display: flex; align-items: center; gap: 8px; }
+  .bar h1 { font-size: 15px; margin: 0; font-weight: 650; }
+  #status { flex: 1; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  #dot.ok { background: var(--ok); } #dot.busy { background: var(--warn); } #dot.bad { background: var(--bad); }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; border-radius: 6px; }
+  .icon { padding: 3px 6px; color: var(--muted); }
+  .icon:hover { background: var(--line); color: var(--text); }
+  .compose { display: flex; gap: 6px; margin-top: 6px; }
+  textarea { flex: 1; resize: none; min-height: 36px; max-height: 140px; padding: 8px 10px;
+    font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .send { background: var(--accent); color: #fff; padding: 0 12px; font-weight: 600; }
+  .paste { border: 1px solid var(--line); background: var(--card); padding: 0 9px; }
+  .tabs { display: flex; gap: 2px; margin-top: 6px; }
+  .tabs button { flex: 1; padding: 7px 4px 6px; color: var(--muted); border-radius: 0; border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .tabs small { color: var(--muted); font-weight: 400; }
+  main { padding: 8px 10px 20px; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 2px 4px; }
+  .card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 9px 5px; margin-bottom: 6px; cursor: pointer; transition: border-color .15s; }
+  .card:hover { border-color: var(--accent); }
+  .card.pinned { background: var(--pin); border-color: var(--pin-line); }
+  .text { white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical; overflow: hidden; }
+  .card.open .text { -webkit-line-clamp: unset; display: block; }
+  .text a { color: var(--accent); text-decoration: none; }
+  .meta { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-size: 11px; color: var(--muted); }
+  .meta .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta .st.ok { color: var(--ok); } .meta .st.wait { color: var(--warn); }
+  .meta button { padding: 1px 5px; font-size: 13px; }
+  .meta button:hover { background: var(--line); }
+  .meta .keep { font-size: 11px; border: 1px solid var(--line); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .tile { padding: 4px 4px 2px; margin: 0; }
+  .tile .thumb { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 5px;
+    background: var(--line); }
+  .tile .meta { padding: 0 2px; }
+  .flash { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--ok) 88%, transparent); color: #fff; font-weight: 650;
+    border-radius: 8px; animation: fade .9s forwards; pointer-events: none; z-index: 1; }
+  .flash.err { background: color-mix(in srgb, var(--bad) 88%, transparent); }
+  @keyframes fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+  .empty { color: var(--muted); text-align: center; padding: 30px 10px; }
+  #drop { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--accent) 25%, transparent); border: 3px dashed var(--accent);
+    font-size: 18px; font-weight: 650; pointer-events: none; }
+  #viewer { position: fixed; inset: 0; z-index: 6; background: rgba(0,0,0,.85); display: flex;
+    flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; }
+  #viewer img { max-width: 100%; max-height: calc(100% - 56px); object-fit: contain; border-radius: 6px; }
+  #viewer .row { display: flex; gap: 8px; }
+  #viewer button, #viewer a { background: #fff; color: #111; padding: 7px 14px; font-weight: 600;
+    border-radius: 8px; text-decoration: none; font-size: 14px; }
+  #login { max-width: 340px; margin: 60px auto; padding: 0 16px; }
+  #login input:not([type=checkbox]) { width: 100%; padding: 9px 10px; margin: 4px 0 12px; font: inherit; color: inherit;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  #login .send { width: 100%; padding: 10px; }
+  #login .check { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; }
+  #loginErr { color: var(--bad); min-height: 1.4em; }
+  .setrow { display: flex; gap: 8px; margin-top: 10px; }
+  .setrow button { flex: 1; padding: 9px; }
+  .danger { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<section id="login" hidden>
+  <h2 id="loginTitle">LinkDrop</h2>
+  <label class="tauri-only" hidden>Server<input id="server" placeholder="https://linkdrop.example.workers.dev"></label>
+  <label>Passphrase<input id="pass" type="password" autocomplete="current-password"></label>
+  <label>This device's name<input id="devname" maxlength="40" placeholder="e.g. Mac, Home PC, Work PC, Phone"></label>
+  <label class="check tauri-only" hidden><input type="checkbox" id="capture"> Save everything I copy (Clipboard / Images tabs)</label>
+  <button class="send" id="loginBtn">Connect</button>
+  <div class="setrow" id="setRow" hidden>
+    <button class="paste" id="backBtn">← Back</button>
+    <button class="paste danger" id="outBtn">Sign out on this device</button>
+  </div>
+  <p id="loginErr"></p>
+</section>
+
+<div id="app" hidden>
+  <header>
+    <div class="bar">
+      <h1>LinkDrop</h1>
+      <div id="status"><span id="dot"></span><span id="statusText">starting…</span></div>
+      <button class="icon" id="syncBtn" title="Sync now">⟳</button>
+      <button class="icon" id="setBtn" title="Settings">⚙</button>
+    </div>
+    <div class="compose">
+      <textarea id="input" rows="1" placeholder="Paste or type, Enter to send"></textarea>
+      <button class="paste" id="pickBtn" title="Send images">🖼</button>
+      <button class="paste" id="pasteBtn" title="Send what's on the clipboard">📋</button>
+      <button class="send" id="sendBtn">Send</button>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="msg">Messages <small></small></button>
+      <button data-tab="clip">Clipboard <small></small></button>
+      <button data-tab="img">Images <small></small></button>
+    </nav>
+  </header>
+  <main id="list"></main>
+</div>
+
+<input type="file" id="file" accept="image/*" multiple hidden>
+<div id="drop" hidden>Drop images to send</div>
+<div id="viewer" hidden>
+  <img id="viewImg" alt="">
+  <div class="row">
+    <button id="viewCopy">Copy</button>
+    <a id="viewSave" download>Save</a>
+    <button id="viewClose">Close</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const LS = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem('ld.' + k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem('ld.' + k, JSON.stringify(v)),
+};
+const POLL_MS = 60000, KEEP = 100;
+const MAX_FULL = 1_800_000, MAX_SIDE = 2560, THUMB_SIDE = 320;
+const DEFAULT_SERVER = '';
+
+// Inside the desktop app (Tauri) the Rust side keeps the settings, copies to the clipboard and
+// captures what you copy. In a browser everything happens on this page.
+const T = window.__TAURI__;
+const native = (cmd, args) => T.core.invoke(cmd, args);
+
+let base = '';                // API origin: '' in the browser (same site), server URL in the app
+let pass = '', device = '', capture = true;
+let server = LS.get('cache', { ver: null, items: [] }); // last snapshot the server confirmed
+let outbox = LS.get('outbox', []);                       // changes not yet confirmed
+let tab = LS.get('tab', 'msg');
+let lastOk = 0, online = true, busy = false, timer = null;
+
+// ---------- image blobs waiting to upload (IndexedDB: localStorage is too small) ----------
+const idb = (() => {
+  let dbp;
+  const open = () => (dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open('linkdrop', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('blobs');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const run = (mode, fn) => open().then((db) => new Promise((res, rej) => {
+    const tx = db.transaction('blobs', mode), req = fn(tx.objectStore('blobs'));
+    tx.oncomplete = () => res(req?.result); tx.onerror = () => rej(tx.error);
+  }));
+  return {
+    put: (k, v) => run('readwrite', (s) => s.put(v, k)),
+    get: (k) => run('readonly', (s) => s.get(k)),
+    del: (k) => run('readwrite', (s) => s.delete(k)),
+  };
+})();
+
+// ---------- view model: server snapshot + pending local changes ----------
+function view() {
+  let items = server.items.map((i) => ({ ...i, kind: i.kind || 'msg' }));
+  for (const op of outbox) {
+    if (op.op === 'add' || op.op === 'img') items.push({ ...op.item, pinned: false });
+    else if (op.op === 'pin') items.forEach((i) => { if (i.id === op.id) i.pinned = op.pinned; });
+    else if (op.op === 'kind') items.forEach((i) => { if (i.id === op.id) i.kind = op.kind; });
+    else if (op.op === 'del') items = items.filter((i) => i.id !== op.id);
+  }
+  const pendingIds = new Set(outbox.map((o) => o.id));
+  items.forEach((i) => (i.pending = pendingIds.has(i.id)));
+  items.sort((a, b) => b.ts - a.ts);
+  const lists = {};
+  for (const k of ['msg', 'clip', 'img']) {
+    const mine = items.filter((i) => i.kind === k);
+    lists[k] = { pinned: mine.filter((i) => i.pinned), rest: mine.filter((i) => !i.pinned).slice(0, KEEP) };
+  }
+  return lists;
+}
+
+// ---------- rendering ----------
+const URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
+function linkify(el, text) {
+  let last = 0;
+  for (const m of text.matchAll(URL_RE)) {
+    el.append(text.slice(last, m.index));
+    const a = document.createElement('a');
+    a.textContent = m[0]; a.href = m[0]; a.target = '_blank'; a.rel = 'noopener';
+    a.onclick = (e) => e.preventDefault(); // clicking anywhere on the card copies; ↗ opens
+    el.append(a);
+    last = m.index + m[0].length;
+  }
+  el.append(text.slice(last));
+}
+
+function ago(ts) {
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return 'now';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+}
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+
+function btn(label, title, fn, cls = '') {
+  return el('button', { textContent: label, title, className: cls,
+    onclick: (e) => { e.stopPropagation(); fn(); } });
+}
+
+function metaRow(item) {
+  const meta = el('div', { className: 'meta' });
+  meta.append(el('span', {
+    className: 'st ' + (item.pending ? 'wait' : 'ok'), textContent: item.pending ? '⏳' : '✓',
+    title: item.pending ? 'Not synced yet, will retry' : 'Saved on the server',
+  }));
+  const info = el('span', { className: 'grow' });
+  info.dataset.ts = item.ts; info.dataset.dev = item.device || '';
+  info.textContent = [item.device, ago(item.ts)].filter(Boolean).join(' · ');
+  meta.append(info);
+  return meta;
+}
+
+function pinAndDelete(meta, item) {
+  meta.append(btn(item.pinned ? '📍' : '📌', item.pinned ? 'Unpin' : 'Pin',
+    () => queue({ op: 'pin', id: item.id, pinned: !item.pinned })));
+  meta.append(btn('🗑', 'Delete', () => {
+    if (item.pinned && !confirm('Delete this pinned item?')) return;
+    // Deleting something never sent: just drop it from the outbox.
+    if (outbox.some((o) => o.id === item.id && (o.op === 'add' || o.op === 'img'))) {
+      outbox = outbox.filter((o) => o.id !== item.id); idb.del(item.id).catch(() => {});
+      save(); render();
+    } else queue({ op: 'del', id: item.id });
+  }));
+}
+
+function card(item) {
+  const c = el('div', { className: 'card' + (item.pinned ? ' pinned' : ''), title: 'Click to copy · double-click to expand' });
+  const t = el('div', { className: 'text' }); linkify(t, item.text);
+  const meta = metaRow(item);
+  const url = item.text.match(URL_RE)?.[0];
+  if (url) meta.append(btn('↗', 'Open link', () => openUrl(url)));
+  if (item.kind === 'clip') meta.append(btn('Keep', 'Move to Messages', () => queue({ op: 'kind', id: item.id, kind: 'msg' }), 'keep'));
+  pinAndDelete(meta, item);
+  c.onclick = () => copyText(item.text, c);
+  c.ondblclick = () => c.classList.toggle('open');
+  c.append(t, meta);
+  return c;
+}
+
+// Thumbnails: fetched once with the passphrase, kept as blob URLs while the item exists.
+const thumbs = new Map();   // id -> object URL
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) { thumbObserver.unobserve(e.target); loadThumb(e.target); }
+}, { rootMargin: '300px' });
+async function loadThumb(img) {
+  const id = img.dataset.id;
+  if (!thumbs.has(id)) {
+    try {
+      const local = await idb.get(id);   // still uploading: show the local copy
+      const blob = local ? local.thumb : await (await apiFetch(`/api/images/${id}/thumb`)).blob();
+      thumbs.set(id, URL.createObjectURL(blob));
+    } catch { return; }
+  }
+  img.src = thumbs.get(id);
+}
+
+function tile(item) {
+  const c = el('div', { className: 'card tile' + (item.pinned ? ' pinned' : ''), title: 'Click to copy the image' });
+  const img = el('img', { className: 'thumb', alt: item.text || 'image' });
+  img.dataset.id = item.id;
+  if (thumbs.has(item.id)) img.src = thumbs.get(item.id); else thumbObserver.observe(img);
+  const meta = metaRow(item);
+  meta.append(btn('🔍', 'View full size', () => openViewer(item)));
+  pinAndDelete(meta, item);
+  c.onclick = () => copyImage(item, c);
+  c.append(img, meta);
+  return c;
+}
+
+let drawnSig = '';
+function render() {
+  drawnSig = server.ver + '|' + outbox.length + '|' + tab;
+  const lists = view();
+  for (const b of $('tabs').children) {
+    const k = b.dataset.tab, n = lists[k].pinned.length + lists[k].rest.length;
+    b.classList.toggle('on', k === tab);
+    b.querySelector('small').textContent = n ? n : '';
+  }
+  // Forget thumbnails of images that are gone.
+  const live = new Set([...lists.img.pinned, ...lists.img.rest].map((i) => i.id));
+  for (const [id, u] of thumbs) if (!live.has(id)) { URL.revokeObjectURL(u); thumbs.delete(id); }
+
+  const { pinned, rest } = lists[tab];
+  const list = $('list');
+  list.replaceChildren();
+  const make = tab === 'img' ? tile : card;
+  const section = (items, label) => {
+    if (!items.length) return;
+    if (label) list.append(el('div', { className: 'label', textContent: label }));
+    const box = tab === 'img' ? el('div', { className: 'grid' }) : list;
+    items.forEach((i) => box.append(make(i)));
+    if (box !== list) list.append(box);
+  };
+  section(pinned, pinned.length ? 'Pinned' : '');
+  section(rest, pinned.length && rest.length ? `Recent (${rest.length}/${KEEP})` : '');
+  if (!pinned.length && !rest.length) list.append(el('div', { className: 'empty', textContent: {
+    msg: 'Nothing yet. Paste a link above.',
+    clip: T ? 'Things you copy on your computers show up here.' : 'Copies captured by the LinkDrop desktop app show up here.',
+    img: 'Paste, drop or pick (🖼) a screenshot to send it.',
+  }[tab] }));
+  status();
+}
+
+function status() {
+  const dot = $('dot'), txt = $('statusText');
+  const n = outbox.length;
+  if (!online) { dot.className = 'bad'; txt.textContent = n ? `offline · ${n} waiting` : 'offline'; }
+  else if (busy || n) { dot.className = 'busy'; txt.textContent = n ? `syncing ${n}…` : 'syncing…'; }
+  else if (lastOk) {
+    dot.className = 'ok';
+    const s = Math.round((Date.now() - lastOk) / 1000);
+    txt.textContent = s < 2 ? 'synced just now' : `synced ${s < 60 ? s + 's' : Math.floor(s / 60) + 'm'} ago`;
+  } else { dot.className = ''; txt.textContent = 'connecting…'; }
+}
+
+function flash(target, text, err = false) {
+  const f = el('div', { className: 'flash' + (err ? ' err' : ''), textContent: text });
+  target.append(f); setTimeout(() => f.remove(), 900);
+}
+
+// ---------- copy / open ----------
+async function copyText(text, target) {
+  try {
+    if (T) await native('copy_text', { text });
+    else await navigator.clipboard.writeText(text);
+  } catch { // fallback for non-secure contexts
+    const ta = el('textarea', { value: text });
+    document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  flash(target, 'Copied ✓');
+}
+
+async function fullBlob(item) {
+  const local = await idb.get(item.id).catch(() => null);
+  if (local) return local.full;
+  return (await apiFetch(`/api/images/${item.id}/full`)).blob();
+}
+
+async function toPng(blob) {
+  if (blob.type === 'image/png') return blob;
+  const bmp = await createImageBitmap(blob);
+  const c = el('canvas', { width: bmp.width, height: bmp.height });
+  c.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
+  return new Promise((res) => c.toBlob(res, 'image/png'));
+}
+
+async function copyImage(item, target) {
+  try {
+    if (T) await native('copy_image', { id: item.id });
+    // The promise form keeps Safari's "user gesture" alive while the image downloads.
+    else await navigator.clipboard.write([new ClipboardItem({ 'image/png': fullBlob(item).then(toPng) })]);
+    flash(target, 'Image copied ✓');
+  } catch (e) {
+    flash(target, 'Copy failed', true);
+    console.warn(e);
+  }
+}
+
+function openUrl(url) {
+  if (T) native('open_url', { url }).catch(() => {});
+  else window.open(url, '_blank', 'noopener');
+}
+
+let viewerUrl = null, viewerItem = null;
+async function openViewer(item) {
+  viewerItem = item;
+  $('viewer').hidden = false; $('viewImg').removeAttribute('src');
+  $('viewSave').hidden = !!T;
+  try {
+    const blob = await fullBlob(item);
+    if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+    viewerUrl = URL.createObjectURL(blob);
+    $('viewImg').src = viewerUrl;
+    $('viewSave').href = viewerUrl;
+    $('viewSave').download = (item.text || 'linkdrop-' + item.id) + (blob.type === 'image/png' ? '.png' : blob.type === 'image/jpeg' ? '.jpg' : '.webp');
+  } catch { closeViewer(); alert('Could not load the image.'); }
+}
+function closeViewer() {
+  $('viewer').hidden = true; $('viewImg').removeAttribute('src');
+  if (viewerUrl) { URL.revokeObjectURL(viewerUrl); viewerUrl = null; }
+}
+$('viewClose').onclick = closeViewer;
+$('viewer').onclick = (e) => { if (e.target === $('viewer')) closeViewer(); };
+$('viewCopy').onclick = () => copyImage(viewerItem, $('viewer'));
+
+// ---------- sending ----------
+function save() { LS.set('outbox', outbox); LS.set('cache', server); }
+function queue(op) { outbox.push(op); save(); render(); sync(); }
+const newId = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+
+function send(text) {
+  text = text.replace(/\s+$/, '');
+  if (!text.trim()) return;
+  const id = newId();
+  if (tab !== 'msg') setTab('msg');
+  queue({ op: 'add', id, item: { id, kind: 'msg', text, ts: Date.now(), device } });
+}
+
+// Shrink an image so it fits the server's 1.8 MB limit and stays sharp enough for screenshots.
+function encode(canvas, type, q) { return new Promise((res) => canvas.toBlob(res, type, q)); }
+async function scaled(bmp, side) {
+  const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+  const c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+async function compress(file) {
+  const bmp = await createImageBitmap(file);
+  let w = bmp.width, h = bmp.height, side = MAX_SIDE, full = null;
+  // Small JPEG/PNG/WebP files go up unchanged.
+  if (file.size <= MAX_FULL && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) && Math.max(w, h) <= MAX_SIDE) full = file;
+  for (let q = 0.88; !full || full.size > MAX_FULL; ) {
+    const c = await scaled(bmp, side);
+    w = c.width; h = c.height;   // record the size actually stored
+    let b = await encode(c, 'image/webp', q);
+    if (!b || b.type !== 'image/webp') {   // Safari can't write WebP: JPEG on white
+      const ctx = c.getContext('2d'); ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      b = await encode(c, 'image/jpeg', q);
+    }
+    full = b;
+    if (q > 0.6) q -= 0.1; else side = Math.round(side * 0.8);
+  }
+  const tc = await scaled(bmp, THUMB_SIDE);
+  let thumb = await encode(tc, 'image/webp', 0.75);
+  if (!thumb || thumb.type !== 'image/webp') thumb = await encode(tc, 'image/jpeg', 0.75);
+  bmp.close();
+  return { full, thumb, w, h };
+}
+
+async function sendImages(files) {
+  const imgs = [...files].filter((f) => f.type.startsWith('image/'));
+  if (!imgs.length) return;
+  setTab('img');
+  for (const f of imgs) {
+    try {
+      const { full, thumb, w, h } = await compress(f);
+      const id = newId();
+      const name = (f.name || '').replace(/\.[^.]+$/, '').replace(/^image$/, '');
+      await idb.put(id, { full, thumb });
+      queue({ op: 'img', id, item: { id, kind: 'img', text: name, ts: Date.now(), device, w, h, bytes: full.size } });
+    } catch (e) { console.warn(e); alert('Could not read that image.'); }
+  }
+}
+
+// ---------- sync ----------
+async function apiFetch(path, opts = {}) {
+  const res = await fetch(base + path, {
+    cache: path.startsWith('/api/images/') ? 'default' : 'no-store', ...opts,
+    headers: { authorization: 'Bearer ' + pass, ...(opts.headers || {}) },
+  });
+  if (res.status === 401) { const e = new Error('unauthorized'); e.auth = true; throw e; }
+  if (!res.ok && !(res.status >= 400 && res.status < 500)) throw new Error('server ' + res.status);
+  if (!res.ok) { const e = new Error('rejected ' + res.status); e.rejected = res.status; throw e; }
+  return res;
+}
+async function api(method, path, body) {
+  try {
+    const res = await apiFetch('/api/items' + path, {
+      method, body: body ? JSON.stringify(body) : undefined,
+      headers: body ? { 'content-type': 'application/json' } : {},
+    });
+    return res.json();
+  } catch (e) { if (e.rejected) return { rejected: true }; throw e; }   // bad op: drop it
+}
+async function uploadImage(op) {
+  const blobs = await idb.get(op.id).catch(() => null);
+  if (!blobs) return { rejected: true };   // local copy lost: nothing to send
+  const fd = new FormData(), it = op.item;
+  const ext = (b) => (b.type === 'image/png' ? 'png' : b.type === 'image/jpeg' ? 'jpg' : 'webp');
+  fd.append('id', op.id); fd.append('ts', it.ts); fd.append('device', it.device || '');
+  fd.append('w', it.w); fd.append('h', it.h); fd.append('name', it.text || '');
+  fd.append('full', blobs.full, 'full.' + ext(blobs.full)); fd.append('thumb', blobs.thumb, 'thumb.' + ext(blobs.thumb));
+  try {
+    const r = await (await apiFetch('/api/images', { method: 'POST', body: fd })).json();
+    idb.del(op.id).catch(() => {});
+    return r;
+  } catch (e) {
+    if (e.rejected) { idb.del(op.id).catch(() => {}); alert(e.rejected === 413 ? 'That image is too large to send.' : 'The server refused that image.'); return { rejected: true }; }
+    throw e;
+  }
+}
+
+async function sync() {
+  if (busy || !pass) return;
+  busy = true; status();
+  try {
+    while (outbox.length) {   // send pending changes oldest first
+      const op = outbox[0];
+      const r = op.op === 'add' ? await api('POST', '', op.item)
+              : op.op === 'img' ? await uploadImage(op)
+              : op.op === 'pin' ? await api('PATCH', '/' + op.id, { pinned: op.pinned })
+              : op.op === 'kind' ? await api('PATCH', '/' + op.id, { kind: op.kind })
+              : await api('DELETE', '/' + op.id);
+      if (!r.rejected) server = r;
+      outbox.shift(); save();
+    }
+    const r = await api('GET', server.ver == null ? '' : '?since=' + server.ver);
+    if (!r.unchanged && !r.rejected) { server = r; save(); }
+    online = true; lastOk = Date.now();
+  } catch (e) {
+    if (e.auth) { busy = false; return showLogin('Passphrase was rejected.'); }
+    online = false;
+  }
+  busy = false;
+  // Redraw the list only when the data actually changed; otherwise just the status line.
+  const sig = server.ver + '|' + outbox.length + '|' + tab;
+  if (sig !== drawnSig) render(); else status();
+  // Something was queued while this pass was running: send it now, not on the next poll.
+  if (online && outbox.length) sync();
+}
+
+// Check every minute while the window is visible, and right away when you come back to it.
+function loop() {
+  clearTimeout(timer);
+  if (document.visibilityState !== 'visible' || !pass) return;
+  sync().finally(() => { timer = setTimeout(loop, POLL_MS); });
+}
+const loopSoon = () => { if (Date.now() - lastOk > 5000) loop(); };
+document.addEventListener('visibilitychange', loopSoon);
+addEventListener('focus', loopSoon);
+addEventListener('online', loop);
+let tick = 0;
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  status();
+  if (++tick % 30 === 0) // refresh the "5m ago" labels in place, without rebuilding cards
+    document.querySelectorAll('[data-ts]').forEach((e) =>
+      (e.textContent = [e.dataset.dev, ago(+e.dataset.ts)].filter(Boolean).join(' · ')));
+}, 1000);
+
+// ---------- tabs ----------
+function setTab(k) { tab = k; LS.set('tab', k); render(); }
+$('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); };
+
+// ---------- compose ----------
+const input = $('input');
+function grow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; }
+input.addEventListener('input', grow);
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches) {
+    e.preventDefault(); send(input.value); input.value = ''; grow();
+  }
+});
+// Pasting into an empty box sends straight away; pasted images always go to Images.
+document.addEventListener('paste', (e) => {
+  if ($('app').hidden) return;
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); sendImages(files); return; }
+  const t = e.clipboardData?.getData('text');
+  if (e.target === input && t && !input.value.trim()) { e.preventDefault(); send(t); }
+});
+$('sendBtn').onclick = () => { send(input.value); input.value = ''; grow(); input.focus(); };
+$('pickBtn').onclick = () => $('file').click();
+$('file').onchange = () => { sendImages($('file').files); $('file').value = ''; };
+$('pasteBtn').onclick = async () => {
+  try {
+    if (navigator.clipboard.read) {
+      for (const it of await navigator.clipboard.read()) {
+        const type = it.types.find((t) => t.startsWith('image/'));
+        if (type) return sendImages([new File([await it.getType(type)], 'image', { type })]);
+      }
+    }
+    send(await navigator.clipboard.readText());
+  } catch { input.focus(); alert('Clipboard read was blocked. Press Ctrl/Cmd+V in the box instead.'); }
+};
+// Drag and drop images anywhere on the window.
+let dragDepth = 0;
+addEventListener('dragenter', (e) => { if ([...e.dataTransfer.types].includes('Files')) { dragDepth++; $('drop').hidden = false; } });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').hidden = true; } });
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('drop').hidden = true; sendImages(e.dataTransfer.files); });
+$('syncBtn').onclick = loop;
+$('setBtn').onclick = () => showLogin('', true);
+
+// ---------- login / settings ----------
+// settings = true: opened from ⚙ while signed in (Back / Save / Sign out).
+// settings = false: first sign-in, or the passphrase was rejected.
+let inSettings = false;
+function showLogin(msg, settings = false) {
+  inSettings = settings;
+  $('app').hidden = true; $('login').hidden = false;
+  $('loginTitle').textContent = settings ? 'Settings' : 'LinkDrop';
+  $('loginBtn').textContent = settings ? 'Save' : 'Connect';
+  $('setRow').hidden = !settings;
+  $('server').value = base || DEFAULT_SERVER;
+  $('pass').value = pass; $('devname').value = device; $('capture').checked = capture;
+  $('loginErr').textContent = msg;
+  (settings ? $('devname') : $('pass')).focus();
+}
+function backToApp() {
+  inSettings = false;
+  $('login').hidden = true; $('app').hidden = false; render(); loop(); input.focus();
+}
+$('backBtn').onclick = backToApp;
+$('outBtn').onclick = async () => {
+  if (outbox.length && !confirm(`${outbox.length} change(s) haven't synced yet and will be lost. Sign out anyway?`)) return;
+  if (!confirm('Sign out on this device? You will need the passphrase to sign in again.')) return;
+  ['pass', 'device', 'cache', 'outbox'].forEach((k) => localStorage.removeItem('ld.' + k));
+  for (const o of outbox) idb.del(o.id).catch(() => {});
+  pass = ''; server = { ver: null, items: [] }; outbox = [];
+  if (T) await native('set_config', { cfg: { server: base, pass: '', device, capture: false } }).catch(() => {});
+  showLogin('Signed out.');
+};
+async function doLogin() {
+  const oldBase = base;
+  if (T) base = $('server').value.trim().replace(/\/+$/, '') || DEFAULT_SERVER;
+  pass = $('pass').value.trim();
+  device = $('devname').value.trim() || guessDevice();
+  if (!pass) return;
+  try {
+    await api('GET', '');
+    if (T) {
+      capture = $('capture').checked;
+      await native('set_config', { cfg: { server: base, pass, device, capture } });
+    } else { LS.set('pass', pass); LS.set('device', device); }
+    if (base !== oldBase) { server = { ver: null, items: [] }; save(); }
+    server.ver = null; backToApp();
+  } catch (e) {
+    $('loginErr').textContent = e.auth ? 'Wrong passphrase.' : 'Cannot reach the server.';
+  }
+}
+$('loginBtn').onclick = doLogin;
+// Braces matter: an on-handler that returns false would block every keystroke.
+$('pass').onkeydown = $('devname').onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('viewer').hidden) closeViewer(); else if (inSettings) backToApp();
+});
+function guessDevice() {
+  const ua = navigator.userAgent;
+  return /iPhone|Android/.test(ua) ? 'Phone' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'PC' : 'Device';
+}
+
+// ---------- start ----------
+(async () => {
+  if (T) {
+    document.querySelectorAll('.tauri-only').forEach((e) => (e.hidden = false));
+    const cfg = await native('get_config');
+    base = cfg.server || DEFAULT_SERVER; pass = cfg.pass || ''; device = cfg.device || ''; capture = cfg.capture;
+    // The Rust side tells us when it uploaded something you copied, or when "Sync now" was chosen.
+    T.event.listen('linkdrop://changed', () => loop());
+  } else {
+    pass = LS.get('pass', ''); device = LS.get('device', '');
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+  if (pass) { $('app').hidden = false; render(); loop(); input.focus(); }
+  else showLogin('');
+})();
+</script>
+</body>
+</html>

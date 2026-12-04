@@ -488,9 +488,9 @@ class Widget : Form
     // a small sign-in window, created only when needed
     void ShowSignIn()
     {
-        if (TestConfig) return;
+        // test mode shows the window but never reads or saves the real sign-in
         string curServer = "", curDevice = Environment.MachineName;
-        using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RegPath))
+        using (RegistryKey k = TestConfig ? null : Registry.CurrentUser.OpenSubKey(RegPath))
             if (k != null)
             {
                 curServer = k.GetValue("Server") as string ?? curServer;
@@ -504,35 +504,53 @@ class Widget : Form
             f.StartPosition = FormStartPosition.CenterScreen; f.TopMost = true;
             f.Font = fName; f.BackColor = Bg; f.ForeColor = Fg;
             f.AutoScaleMode = AutoScaleMode.Dpi;
-            f.ClientSize = new Size(S(340), S(236));
+            f.ClientSize = new Size(S(340), S(330));
+            // new users don't have a server yet: the guide explains how to make one (free)
+            LinkLabel setup = new LinkLabel(); setup.AutoSize = false; setup.SetBounds(S(16), S(10), S(308), S(36));
+            setup.Text = "New here? First set up your own free server.\nShow me how (about 5 minutes)";
+            setup.LinkArea = new LinkArea(setup.Text.IndexOf('\n') + 1, setup.Text.Length - setup.Text.IndexOf('\n') - 1);
+            setup.ForeColor = Dim; setup.LinkColor = setup.ActiveLinkColor = setup.VisitedLinkColor = Accent;
+            setup.LinkClicked += delegate { OpenUrl(GuideUrl + "#1-set-up-your-linkdrop-server-one-time"); };
+            f.Controls.Add(setup);
             TextBox[] box = new TextBox[3];
-            string[] labels = { "Server", "Passphrase", "Device name" };
+            string[] labels = { "Server address", "Passphrase", "Name for this PC" };
+            string[] hints = {
+                "Like https://linkdrop.yourname.workers.dev",
+                "The one you chose when you set up your server",
+                "Any name, so your other devices know it came from here" };
             string[] values = { curServer, "", curDevice };
+            int top = S(56);
             for (int i = 0; i < 3; i++)
             {
-                Label l = new Label(); l.Text = labels[i]; l.ForeColor = Dim; l.AutoSize = true;
-                l.Location = new Point(S(16), S(14) + i * S(52));
+                Label l = new Label(); l.Text = labels[i]; l.ForeColor = Fg; l.AutoSize = true;
+                l.Location = new Point(S(16), top + i * S(68));
                 TextBox t = new TextBox(); t.Text = values[i]; t.BackColor = BoxBg; t.ForeColor = Fg; t.BorderStyle = BorderStyle.FixedSingle;
-                t.SetBounds(S(16), S(32) + i * S(52), S(308), S(24));
+                t.SetBounds(S(16), top + S(18) + i * S(68), S(308), S(24));
                 if (i == 1) t.UseSystemPasswordChar = true;
-                f.Controls.Add(l); f.Controls.Add(t); box[i] = t;
+                Label h = new Label(); h.Text = hints[i]; h.ForeColor = Dim; h.AutoSize = false; h.Font = fSmall;
+                h.SetBounds(S(16), top + S(44) + i * S(68), S(308), S(16));
+                f.Controls.Add(l); f.Controls.Add(t); f.Controls.Add(h); box[i] = t;
             }
-            Label msg = new Label(); msg.ForeColor = Bad; msg.AutoSize = false; msg.SetBounds(S(16), S(194), S(200), S(32));
+            Label msg = new Label(); msg.ForeColor = Bad; msg.AutoSize = false; msg.SetBounds(S(16), S(262), S(210), S(32));
             Button ok = new Button(); ok.Text = "Sign in"; ok.FlatStyle = FlatStyle.Flat; ok.BackColor = Accent; ok.ForeColor = Bg;
-            ok.SetBounds(S(236), S(196), S(88), S(28));
-            f.Controls.Add(msg); f.Controls.Add(ok);
+            ok.SetBounds(S(236), S(264), S(88), S(28));
+            LinkLabel help = new LinkLabel(); help.Text = "Help with signing in"; help.AutoSize = true;
+            help.Location = new Point(S(16), S(304)); help.Font = fSmall;
+            help.LinkColor = help.ActiveLinkColor = help.VisitedLinkColor = Accent;
+            help.LinkClicked += delegate { OpenUrl(GuideUrl + "#3-sign-in"); };
+            f.Controls.Add(msg); f.Controls.Add(ok); f.Controls.Add(help);
             f.AcceptButton = ok;
-            f.Shown += delegate { box[1].Focus(); };
+            f.Shown += delegate { (box[0].Text.Length == 0 ? box[0] : box[1]).Focus(); };
             ok.Click += delegate
             {
                 string sv = box[0].Text.Trim().TrimEnd('/'), ps = box[1].Text, dv = box[2].Text.Trim();
                 if (!sv.StartsWith("https://") && !sv.StartsWith("http://127.0.0.1") && !sv.StartsWith("http://localhost"))
-                { msg.Text = "Server must start with https://"; return; }
-                if (ps.Length == 0) { msg.Text = "Enter the passphrase"; return; }
+                { msg.Text = sv.Length == 0 ? "Enter your server address" : "The address must start with https://"; return; }
+                if (ps.Length == 0) { msg.Text = "Enter your passphrase"; return; }
                 msg.ForeColor = Dim; msg.Text = "Checking..."; msg.Refresh();
                 string err = CheckSignIn(sv, ps);
                 if (err != null) { msg.ForeColor = Bad; msg.Text = err; return; }
-                SaveSignIn(sv, ps, dv);
+                if (!TestConfig) SaveSignIn(sv, ps, dv);
                 f.DialogResult = DialogResult.OK;
             };
             if (f.ShowDialog(this) == DialogResult.OK)
@@ -560,8 +578,10 @@ class Widget : Form
         catch (WebException ex)
         {
             HttpWebResponse resp = ex.Response as HttpWebResponse;
-            if (resp != null && resp.StatusCode == HttpStatusCode.Unauthorized) return "Wrong passphrase";
-            return resp != null ? "Server error " + (int)resp.StatusCode : "Can't reach the server";
+            if (resp != null && resp.StatusCode == HttpStatusCode.Unauthorized) return "Wrong passphrase – check capitals and spaces";
+            if (resp != null && resp.StatusCode == HttpStatusCode.NotFound) return "That address isn't a LinkDrop server";
+            return resp != null ? "Server error " + (int)resp.StatusCode + " – try again later"
+                                : "Can't reach that address – check it and your internet";
         }
         catch (Exception ex) { return ex.Message; }
     }
@@ -1103,6 +1123,13 @@ class Widget : Form
     {
         string u = FirstUrl(it.Text);
         if (u == null) return;
+        OpenUrl(u);
+    }
+
+    const string GuideUrl = "https://github.com/fahad-poran/LinkDropWidget";
+
+    void OpenUrl(string u)
+    {
         try { Process.Start(new ProcessStartInfo(u) { UseShellExecute = true }); }
         catch (Exception ex) { Say("Could not open: " + ex.Message, true); }
     }
@@ -1407,7 +1434,13 @@ class Widget : Form
                 : syncState == "signin" ? "Passphrase changed – click to sign in again"
                 : !haveSnapshot ? (syncState == "offline" ? "Offline – will retry" : "Loading...")
                 : tab == 2 ? "No images yet – paste or drop one" : "Nothing here yet";
-            TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH, w - 2 * pad, rowH), Dim, L);
+            if (syncState == "nosetup")
+            {
+                TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH + S(4), w - 2 * pad, rowH / 2), Accent, L);
+                TextRenderer.DrawText(g, "New here? It also shows how to set up LinkDrop", fSmall,
+                    new Rectangle(pad, headH + rowH / 2, w - 2 * pad, rowH / 2 - S(4)), Dim, L);
+            }
+            else TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH, w - 2 * pad, rowH), Dim, L);
         }
         for (int i = 0; i < shown.Count; i++) PaintRow(g, i, w);
 

@@ -1,0 +1,19 @@
+{
+  "name": "linkdrop-server",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "db:migrate": "wrangler d1 migrations apply DB --remote",
+    "deploy": "npm run db:migrate && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "PASSPHRASE": {
+        "description": "Choose a long passphrase, like a password. **Write it down**: every device signs in with it."
+      }
+    }
+  }
+}

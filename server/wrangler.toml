@@ -1,0 +1,13 @@
+name = "linkdrop"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[assets]
+directory = "./public"
+run_worker_first = ["/api/*"]
+
+# Cloudflare creates this database on the first deploy and fills in its id.
+[[d1_databases]]
+binding = "DB"
+database_name = "linkdrop"
+migrations_dir = "migrations"
