@@ -238,6 +238,10 @@ class Widget : Form
     // settings
     int maxRows = 8, tab;
     bool onTop;
+    bool compact, hoverCompress;   // compressed: narrow, 5 one-line rows, tab icons, no compose / footer
+    const int CompactRows = 5;
+    int Rows { get { return compact ? CompactRows : maxRows; } }
+    static readonly string[] TabGlyphs = { "", "", "" };
 
     // ---- data (UI thread) ----
     List<Item> server = new List<Item>();          // last snapshot from the server
@@ -316,6 +320,7 @@ class Widget : Form
         Directory.CreateDirectory(OutboxDir);
         Directory.CreateDirectory(ThumbDir);
         LoadSettings();
+        compose.Visible = !compact;
         TopMost = onTop;
         ReadConfig();
         LoadOutbox();
@@ -1040,7 +1045,7 @@ class Widget : Form
             if (b != null) File.WriteAllBytes(path, EncodeJpeg(b, 320, 80));
     }
 
-    Size ThumbSize() { return new Size(S(56), rowH - S(10)); }
+    Size ThumbSize() { return compact ? new Size(S(32), rowH - S(8)) : new Size(S(56), rowH - S(10)); }
 
     // UI thread: loads a row-sized thumbnail into memory (from the outbox or the disk cache)
     void LoadThumb(string id)
@@ -1222,9 +1227,10 @@ class Widget : Form
                 shown.Add(it);
             }
         matches = shown.Count;
-        scroll = Math.Max(0, Math.Min(scroll, shown.Count - maxRows));
+        int rows = Rows;
+        scroll = Math.Max(0, Math.Min(scroll, shown.Count - rows));
         if (scroll > 0) shown.RemoveRange(0, scroll);
-        if (shown.Count > maxRows) shown.RemoveRange(maxRows, shown.Count - maxRows);
+        if (shown.Count > rows) shown.RemoveRange(rows, shown.Count - rows);
 
         // keep only the thumbnails on screen in memory; fetch missing ones
         if (kind == "img")
@@ -1279,18 +1285,53 @@ class Widget : Form
 
     // ------------------------------------------------------------------ layout
     Rectangle PinRect() { return new Rectangle(W - pad - S(22), S(8), S(22), S(22)); }
-    Rectangle RefreshRect() { return new Rectangle(PinRect().Left - S(4) - S(22), S(8), S(22), S(22)); }
+    Rectangle CompressRect() { return new Rectangle(PinRect().Left - S(4) - S(22), S(8), S(22), S(22)); }
+    Rectangle RefreshRect() { return new Rectangle(CompressRect().Left - S(4) - S(22), S(8), S(22), S(22)); }
     Rectangle TabRect(int i)
     {
+        if (compact) return new Rectangle(pad + i * S(30), S(8), S(26), S(22)); // icons in the header line
         int[] ws = { S(70), S(70), S(58) };
         int x = pad;
         for (int k = 0; k < i; k++) x += ws[k] + S(10);
         return new Rectangle(x, S(38), ws[i], S(22));
     }
-    Rectangle ComposeRect() { return new Rectangle(pad, S(66), W - 2 * pad, S(28)); }
-    Rectangle SendRect() { Rectangle c = ComposeRect(); return new Rectangle(c.Right - S(28), c.Y + S(2), S(26), c.Height - S(4)); }
+    Rectangle ComposeRect() { return compact ? Rectangle.Empty : new Rectangle(pad, S(66), W - 2 * pad, S(28)); }
+    Rectangle SendRect()
+    {
+        if (compact) return Rectangle.Empty;
+        Rectangle c = ComposeRect(); return new Rectangle(c.Right - S(28), c.Y + S(2), S(26), c.Height - S(4));
+    }
+
+    // sizes for the full and the compressed widget
+    void SetDims()
+    {
+        W = compact ? S(240) : S(310);
+        headH = compact ? S(40) : S(104);
+        rowH = compact ? S(30) : S(44);
+        footH = compact ? 0 : S(32);
+    }
+
+    // the compress button: tap = small widget, tap again = full widget
+    void ToggleCompress()
+    {
+        int right = Left + Width;
+        compact = !compact;
+        SetDims();
+        if (compact && compose.Focused) ActiveControl = null;
+        compose.Visible = !compact;
+        hover = -1; hoverPart = 0; hoverTab = -1; armedDel = null; scroll = 0;
+        foreach (Bitmap b in thumbs.Values) b.Dispose(); // thumbnails are made at row size
+        thumbs.Clear();
+        Rebuild(); FitHeight();
+        Left = right - Width; // keep the right edge where it was
+        SaveSettings();
+        Invalidate();
+        BeginInvoke((MethodInvoker)Trim);
+    }
+
     Rectangle FootBtnRect()
     {
+        if (compact) return Rectangle.Empty;
         int fy = headH + Math.Max(shown.Count, 1) * rowH;
         int bw = S(92), bh = S(20);
         return new Rectangle(W - pad - bw, fy + (footH - bh) / 2, bw, bh);
@@ -1322,7 +1363,7 @@ class Widget : Form
         if (row < 0) return 0;
         for (int part = 3; part >= 1; part--)
         {
-            if (part == 1 && !shown[row].IsLink) continue;
+            if (part == 1 && (!shown[row].IsLink || compact)) continue;
             if (PartRect(row, part).Contains(p)) return part;
         }
         return 0;
@@ -1373,7 +1414,7 @@ class Widget : Form
         g.Clear(Bg);
 
         // ---- header: title, sync state, refresh, pin
-        TextRenderer.DrawText(g, "LinkDrop", fHead, new Rectangle(pad, S(8), S(90), S(22)), Fg, L);
+        if (!compact) TextRenderer.DrawText(g, "LinkDrop", fHead, new Rectangle(pad, S(8), S(90), S(22)), Fg, L);
         Color dot; string st;
         switch (syncState)
         {
@@ -1390,11 +1431,39 @@ class Widget : Form
         int pendingCount; lock (gate) pendingCount = outbox.Count;
         if (pendingCount > 0 && syncState != "syncing") st = pendingCount + " waiting · " + st;
         Rectangle rr = RefreshRect();
-        Rectangle str = new Rectangle(pad + S(80), S(8), rr.Left - S(6) - pad - S(80), S(22));
-        int tw = Math.Min(str.Width - S(12), TextRenderer.MeasureText(g, st, fSmall, Size.Empty, TextFormatFlags.NoPadding).Width);
-        TextRenderer.DrawText(g, st, fSmall, str, Dim, R | TextFormatFlags.EndEllipsis);
-        using (SolidBrush db = new SolidBrush(dot))
-            g.FillEllipse(db, str.Right - tw - S(11), S(8) + S(22) / 2 - S(3), S(6), S(6));
+        if (compact)
+        {
+            // tab icons + sync dot; a short message ("Copied") briefly takes their place
+            Rectangle tabsR = new Rectangle(pad, S(8), rr.Left - S(6) - pad, S(22));
+            if (status != null)
+                TextRenderer.DrawText(g, status, fSmall, tabsR, statusBad ? Bad : Warm, L | TextFormatFlags.EndEllipsis);
+            else
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    Rectangle t = TabRect(i);
+                    bool act = i == tab;
+                    if (hoverTab == i && !act) RoundFill(g, BBtn, t, S(4));
+                    TextRenderer.DrawText(g, TabGlyphs[i], fIcon, t, act ? Accent : hoverTab == i ? Color.White : Dim, C);
+                    if (act) RoundFill(g, BAccent, new Rectangle(t.X + S(5), t.Bottom + S(1), t.Width - S(10), S(2)), S(1));
+                }
+                using (SolidBrush db = new SolidBrush(dot))
+                    g.FillEllipse(db, TabRect(2).Right + S(8), S(8) + S(22) / 2 - S(3), S(6), S(6));
+            }
+        }
+        else
+        {
+            Rectangle str = new Rectangle(pad + S(80), S(8), rr.Left - S(6) - pad - S(80), S(22));
+            int tw = Math.Min(str.Width - S(12), TextRenderer.MeasureText(g, st, fSmall, Size.Empty, TextFormatFlags.NoPadding).Width);
+            TextRenderer.DrawText(g, st, fSmall, str, Dim, R | TextFormatFlags.EndEllipsis);
+            using (SolidBrush db = new SolidBrush(dot))
+                g.FillEllipse(db, str.Right - tw - S(11), S(8) + S(22) / 2 - S(3), S(6), S(6));
+        }
+
+        // compress / expand toggle, beside the pin
+        Rectangle cpr = CompressRect();
+        if (hoverCompress) RoundFill(g, BBtn, cpr, S(4));
+        TextRenderer.DrawText(g, compact ? "" : "", fIconSm, cpr, hoverCompress ? Color.White : Dim, C);
 
         if (hoverRefresh) RoundFill(g, BBtn, rr, S(4));
         TextRenderer.DrawText(g, "", fIconSm, rr, hoverRefresh ? Color.White : Dim, C);
@@ -1402,8 +1471,8 @@ class Widget : Form
         if (onTop || hoverPin) RoundFill(g, onTop ? BAccent : BBtn, pr, S(4));
         TextRenderer.DrawText(g, onTop ? "" : "", fIcon, pr, onTop ? Bg : hoverPin ? Color.White : Dim, C);
 
-        // ---- tabs
-        for (int i = 0; i < 3; i++)
+        // ---- tabs (full widget; the compressed one shows icons above)
+        for (int i = 0; i < 3 && !compact; i++)
         {
             Rectangle t = TabRect(i);
             bool act = i == tab;
@@ -1434,7 +1503,9 @@ class Widget : Form
                 : syncState == "signin" ? "Passphrase changed – click to sign in again"
                 : !haveSnapshot ? (syncState == "offline" ? "Offline – will retry" : "Loading...")
                 : tab == 2 ? "No images yet – paste or drop one" : "Nothing here yet";
-            if (syncState == "nosetup")
+            if (syncState == "nosetup" && compact)
+                TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH, w - 2 * pad, rowH), Accent, L);
+            else if (syncState == "nosetup")
             {
                 TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH + S(4), w - 2 * pad, rowH / 2), Accent, L);
                 TextRenderer.DrawText(g, "New here? It also shows how to set up LinkDrop", fSmall,
@@ -1444,13 +1515,14 @@ class Widget : Form
         }
         for (int i = 0; i < shown.Count; i++) PaintRow(g, i, w);
 
-        // ---- footer
+        // ---- footer (not in the compressed widget)
+        if (compact) return;
         int fy = headH + Math.Max(shown.Count, 1) * rowH;
         g.SmoothingMode = SmoothingMode.None;
         g.DrawLine(PLine, 0, fy, w, fy);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle fb = FootBtnRect();
-        string left = status ?? (matches > maxRows ? string.Format("{0}–{1} of {2} · scroll", scroll + 1, scroll + shown.Count, matches)
+        string left = status ?? (matches > Rows ? string.Format("{0}–{1} of {2} · scroll", scroll + 1, scroll + shown.Count, matches)
                                                   : "widget uses " + FmtSize(selfBytes));
         TextRenderer.DrawText(g, left, fSmall, new Rectangle(pad, fy, fb.Left - S(8) - pad, footH),
             status != null ? (statusBad ? Bad : Warm) : Faint, L);
@@ -1491,8 +1563,8 @@ class Widget : Form
         int right = w - pad;
         if (hov)
         {
-            right = (it.IsLink ? PartRect(i, 1) : PartRect(i, 2)).Left - S(6);
-            if (it.IsLink) DrawBtn(g, PartRect(i, 1), "", hoverPart == 1, false);
+            right = (it.IsLink && !compact ? PartRect(i, 1) : PartRect(i, 2)).Left - S(6);
+            if (it.IsLink && !compact) DrawBtn(g, PartRect(i, 1), "", hoverPart == 1, false);
             DrawBtn(g, PartRect(i, 2), it.Pinned ? "" : "", hoverPart == 2, it.Pinned);
             bool armed = armedDel == it.Id;
             Rectangle dr = PartRect(i, 3);
@@ -1517,6 +1589,12 @@ class Widget : Form
             }
         }
 
+        if (compact)
+        {
+            // one line only: no device / time
+            TextRenderer.DrawText(g, it.Line, fName, new Rectangle(textX, y, right - textX, rowH), Fg, L);
+            return;
+        }
         int line1 = y + S(5), lineH = S(18);
         TextRenderer.DrawText(g, it.Line, fName, new Rectangle(textX, line1, right - textX, lineH), Fg, L);
         string meta = it.Kind == "img"
@@ -1664,10 +1742,12 @@ class Widget : Form
         for (int i = 0; i < 3; i++) if (TabRect(i).Contains(e.Location)) ht = i;
         bool hp = PinRect().Contains(e.Location), hr = RefreshRect().Contains(e.Location);
         bool hs = SendRect().Contains(e.Location), hf = FootBtnRect().Contains(e.Location);
+        bool hk = CompressRect().Contains(e.Location);
+        if (hk != hoverCompress) { hoverCompress = hk; Invalidate(); }
         if (r != hover || part != hoverPart || ht != hoverTab || hp != hoverPin || hr != hoverRefresh || hs != hoverSend || hf != hoverFoot)
         {
             hover = r; hoverPart = part; hoverTab = ht; hoverPin = hp; hoverRefresh = hr; hoverSend = hs; hoverFoot = hf;
-            Cursor = r >= 0 || (ht >= 0 && ht != tab) || hp || hr || hf || hs ? Cursors.Hand : Cursors.Default;
+            Cursor = r >= 0 || (ht >= 0 && ht != tab) || hp || hr || hf || hs || hk ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
     }
@@ -1675,14 +1755,14 @@ class Widget : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        hover = -1; hoverPart = 0; hoverTab = -1; hoverPin = hoverRefresh = hoverSend = hoverFoot = false;
+        hover = -1; hoverPart = 0; hoverTab = -1; hoverPin = hoverRefresh = hoverSend = hoverFoot = hoverCompress = false;
         Invalidate();
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (matches <= maxRows) return;
+        if (matches <= Rows) return;
         int old = scroll;
         scroll -= Math.Sign(e.Delta) * 2;
         Rebuild();
@@ -1697,6 +1777,7 @@ class Widget : Form
         Point p = e.Location;
 
         if (PinRect().Contains(p)) { TogglePin(); return; }
+        if (CompressRect().Contains(p)) { ToggleCompress(); return; }
         if (RefreshRect().Contains(p)) { ReadConfig(); RequestRefresh(); Invalidate(); return; }
         for (int i = 0; i < 3; i++) if (TabRect(i).Contains(p)) { SetTab(i); return; }
         if (SendRect().Contains(p)) { SendCompose(); return; }
@@ -1880,6 +1961,10 @@ class Widget : Form
         pin.Checked = onTop;
         pin.Click += delegate { TogglePin(); };
         m.Items.Add(pin);
+        ToolStripMenuItem cmp = new ToolStripMenuItem("Compress");
+        cmp.Checked = compact;
+        cmp.Click += delegate { ToggleCompress(); };
+        m.Items.Add(cmp);
         m.Items.Add(new ToolStripSeparator());
         ToolStripMenuItem exit = new ToolStripMenuItem("Exit");
         exit.Click += delegate { Close(); };
@@ -1939,6 +2024,10 @@ class Widget : Form
         itTop.Checked = onTop;
         itTop.Click += delegate { TogglePin(); };
         m.Items.Add(itTop);
+        ToolStripMenuItem itCmp = new ToolStripMenuItem("Compress");
+        itCmp.Checked = compact;
+        itCmp.Click += delegate { ToggleCompress(); };
+        m.Items.Add(itCmp);
 
         ToolStripMenuItem itRows = new ToolStripMenuItem("Items to show");
         foreach (int n in new int[] { 6, 8, 10, 12 })
@@ -2010,8 +2099,10 @@ class Widget : Form
                 tab = Math.Max(0, Math.Min(2, (int)k.GetValue("Tab", 0)));
                 maxRows = Math.Max(4, Math.Min(12, (int)k.GetValue("Rows", 8)));
                 capture = (int)k.GetValue("Capture", 1) == 1;
+                compact = (int)k.GetValue("Compact", 0) == 1;
             }
         }
+        SetDims();
         bool visible = false;
         foreach (Screen sc in Screen.AllScreens)
             if (sc.WorkingArea.Contains(x + S(40), y + S(20)))
@@ -2037,6 +2128,7 @@ class Widget : Form
             k.SetValue("Tab", tab);
             k.SetValue("Rows", maxRows);
             k.SetValue("Capture", capture ? 1 : 0);
+            k.SetValue("Compact", compact ? 1 : 0);
         }
     }
 

@@ -115,6 +115,7 @@ Every device uses the **same server address and passphrase**.
 - **Copying something private?** Right-click the widget and untick **Save what I copy** first.
   Passwords from password managers are never saved.
 - Move the widget by dragging it. The **pin** at the top right keeps it above other windows.
+- The **compress button** next to the pin shrinks the widget to a small 5-row view (tab icons, one line per item, no typing box). Click it again for the full widget.
 - The small yellow icon near the clock shows or hides the widget. Right-click it to quit.
 
 Each list keeps the newest 100 items; older ones disappear by themselves unless pinned.
