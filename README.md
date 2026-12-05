@@ -115,10 +115,23 @@ Every device uses the **same server address and passphrase**.
 - **Copying something private?** Right-click the widget and untick **Save what I copy** first.
   Passwords from password managers are never saved.
 - Move the widget by dragging it. The **pin** at the top right keeps it above other windows.
-- The **compress button** next to the pin shrinks the widget to a small 5-row view (tab icons, one line per item, no typing box). Click it again for the full widget.
+- The **compress button** next to the pin switches to the small mini view (see below) and back.
 - The small yellow icon near the clock shows or hides the widget. Right-click it to quit.
 
 Each list keeps the newest 100 items; older ones disappear by themselves unless pinned.
+
+### Mini view
+
+Click the **compress button** (next to the pin) to fold the widget into a small strip that shows
+only your newest 5 items. Click it again to get the full widget back. The widget remembers which
+view you left it in.
+
+![mini view](screenshot-compact.png)
+
+- The three tabs become small icons at the top: **Messages**, **Clipboard**, **Images**.
+- Each item takes one line. Click it to copy; point at it to pin or delete.
+- To type a note or use **Paste image**, open the full view. Pasting a picture with
+  **Ctrl+V** or dragging one onto the widget still works in the mini view.
 
 ## Problems
 
