@@ -8,6 +8,7 @@ phone and your other computers. Copy something on your PC, and a minute later it
 - **Messages**: notes and links you send to your own devices
 - **Clipboard**: text you copy is saved here automatically
 - **Images**: pictures you paste or drop on it
+- **Files**: PDF, Word, Excel and other files, up to 25 MB each
 
 It's free. Your things are stored in **your own** free Cloudflare account, not on someone else's server.
 
@@ -108,6 +109,12 @@ Every device uses the **same server address and passphrase**.
 - **Click** anything in the list to copy it. Then paste it wherever you like.
 - **Send a note**: type in the box at the top and press **Enter**.
 - **Send a picture**: click **Paste image**, or drag a picture onto the widget.
+- **Send a file** (PDF, Word, Excel, .md, anything up to 25 MB): drag it onto the widget, or copy it
+  in File Explorer and press **Ctrl+V** on the widget, or open **Files** and click **Send file...**.
+  On the phone, open **Files** and tap **📎**.
+- **Open a file** someone sent: click it in **Files**. It is saved to your **Downloads\LinkDrop**
+  folder and opens. The folder button next to it shows it in File Explorer instead. Programs
+  (`.exe`, `.bat` and the like) are only saved, never opened by a click.
 - **Everything you copy** on this PC is saved in **Clipboard** and reaches your other devices
   within a minute. Copying the same thing twice keeps just one, moved to the top.
 - Point at an item to see buttons: **open link**, **pin** (keeps it at the top and never removed),
@@ -118,7 +125,8 @@ Every device uses the **same server address and passphrase**.
 - The **compress button** next to the pin switches to the small mini view (see below) and back.
 - The small yellow icon near the clock shows or hides the widget. Right-click it to quit.
 
-Each list keeps the newest 100 items; older ones disappear by themselves unless pinned.
+Each list keeps the newest 100 items (Files: the newest 50, up to 250 MB in all); older ones disappear
+by themselves unless pinned.
 
 ### Mini view
 
@@ -128,7 +136,7 @@ view you left it in.
 
 ![mini view](screenshot-compact.png)
 
-- The three tabs become small icons at the top: **Messages**, **Clipboard**, **Images**.
+- The four tabs become small icons at the top: **Messages**, **Clipboard**, **Images**, **Files**.
 - Each item takes one line. Click it to copy; point at it to pin or delete.
 - To type a note or use **Paste image**, open the full view. Pasting a picture with
   **Ctrl+V** or dragging one onto the widget still works in the mini view.
@@ -142,6 +150,10 @@ view you left it in.
 - **Nothing syncs**: the small dot at the top shows whether it's synced, syncing or offline.
   When offline it keeps your changes and retries by itself. Click **⟳** to try now.
 - **Sign in on this PC again / change server**: right-click the widget → **Sign out**.
+- **"Update your server for files"**: your LinkDrop server was set up before the Files tab existed.
+  The file waits on this PC until the server is updated; see
+  [Updating an existing server](server/README.md#updating-an-existing-server). Everything else keeps working.
+- **"File storage is full"**: pinned files use all 250 MB. Unpin or delete some files.
 
 ## Uninstall
 

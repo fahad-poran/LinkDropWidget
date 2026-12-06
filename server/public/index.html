@@ -69,6 +69,9 @@
   .flash.err { background: color-mix(in srgb, var(--bad) 88%, transparent); }
   @keyframes fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
   .empty { color: var(--muted); text-align: center; padding: 30px 10px; }
+  .frow { display: flex; align-items: center; gap: 9px; }
+  .fico { font-size: 22px; line-height: 1; flex: none; }
+  .fname { font-weight: 550; word-break: break-word; }
   #drop { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
     background: color-mix(in srgb, var(--accent) 25%, transparent); border: 3px dashed var(--accent);
     font-size: 18px; font-weight: 650; pointer-events: none; }
@@ -115,8 +118,9 @@
       <button class="icon" id="setBtn" title="Settings">⚙</button>
     </div>
     <div class="compose">
-      <textarea id="input" rows="1" placeholder="Paste or type, Enter to send"></textarea>
+      <textarea id="input" rows="1" placeholder="Type or paste…"></textarea>
       <button class="paste" id="pickBtn" title="Send images">🖼</button>
+      <button class="paste" id="pickFileBtn" title="Send files (up to 25 MB)">📎</button>
       <button class="paste" id="pasteBtn" title="Send what's on the clipboard">📋</button>
       <button class="send" id="sendBtn">Send</button>
     </div>
@@ -124,13 +128,15 @@
       <button data-tab="msg">Messages <small></small></button>
       <button data-tab="clip">Clipboard <small></small></button>
       <button data-tab="img">Images <small></small></button>
+      <button data-tab="file">Files <small></small></button>
     </nav>
   </header>
   <main id="list"></main>
 </div>
 
 <input type="file" id="file" accept="image/*" multiple hidden>
-<div id="drop" hidden>Drop images to send</div>
+<input type="file" id="anyFile" multiple hidden>
+<div id="drop" hidden>Drop images or files to send</div>
 <div id="viewer" hidden>
   <img id="viewImg" alt="">
   <div class="row">
@@ -149,6 +155,7 @@ const LS = {
 };
 const POLL_MS = 60000, KEEP = 100;
 const MAX_FULL = 1_800_000, MAX_SIDE = 2560, THUMB_SIDE = 320;
+const MAX_FILE = 25 * 1024 * 1024, PART = 1_900_000, KEEP_FILES = 50;   // same limits as the server
 const DEFAULT_SERVER = '';
 
 // Inside the desktop app (Tauri) the Rust side keeps the settings, copies to the clipboard and
@@ -186,7 +193,7 @@ const idb = (() => {
 function view() {
   let items = server.items.map((i) => ({ ...i, kind: i.kind || 'msg' }));
   for (const op of outbox) {
-    if (op.op === 'add' || op.op === 'img') items.push({ ...op.item, pinned: false });
+    if (op.op === 'add' || op.op === 'img' || op.op === 'file') items.push({ ...op.item, pinned: false });
     else if (op.op === 'pin') items.forEach((i) => { if (i.id === op.id) i.pinned = op.pinned; });
     else if (op.op === 'kind') items.forEach((i) => { if (i.id === op.id) i.kind = op.kind; });
     else if (op.op === 'del') items = items.filter((i) => i.id !== op.id);
@@ -195,9 +202,9 @@ function view() {
   items.forEach((i) => (i.pending = pendingIds.has(i.id)));
   items.sort((a, b) => b.ts - a.ts);
   const lists = {};
-  for (const k of ['msg', 'clip', 'img']) {
+  for (const k of ['msg', 'clip', 'img', 'file']) {
     const mine = items.filter((i) => i.kind === k);
-    lists[k] = { pinned: mine.filter((i) => i.pinned), rest: mine.filter((i) => !i.pinned).slice(0, KEEP) };
+    lists[k] = { pinned: mine.filter((i) => i.pinned), rest: mine.filter((i) => !i.pinned).slice(0, k === 'file' ? KEEP_FILES : KEEP) };
   }
   return lists;
 }
@@ -255,7 +262,7 @@ function pinAndDelete(meta, item) {
   meta.append(btn('🗑', 'Delete', () => {
     if (item.pinned && !confirm('Delete this pinned item?')) return;
     // Deleting something never sent: just drop it from the outbox.
-    if (outbox.some((o) => o.id === item.id && (o.op === 'add' || o.op === 'img'))) {
+    if (outbox.some((o) => o.id === item.id && (o.op === 'add' || o.op === 'img' || o.op === 'file'))) {
       outbox = outbox.filter((o) => o.id !== item.id); idb.del(item.id).catch(() => {});
       save(); render();
     } else queue({ op: 'del', id: item.id });
@@ -306,6 +313,109 @@ function tile(item) {
   return c;
 }
 
+// ---------- files ----------
+const fmtSize = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
+function fileIcon(name) {
+  const ext = (name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
+  if (ext === 'pdf') return '📕';
+  if (['doc', 'docx', 'odt', 'rtf'].includes(ext)) return '📘';
+  if (['xls', 'xlsx', 'ods', 'csv'].includes(ext)) return '📗';
+  if (['ppt', 'pptx', 'odp'].includes(ext)) return '📙';
+  if (['zip', '7z', 'rar'].includes(ext)) return '🗜';
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic'].includes(ext)) return '🖼';
+  if (['mp3', 'm4a', 'wav'].includes(ext)) return '🎵';
+  if (['mp4', 'mov', 'webm'].includes(ext)) return '🎬';
+  return '📄';
+}
+
+function fileCard(item) {
+  const c = el('div', { className: 'card' + (item.pinned ? ' pinned' : ''), title: 'Click to save the file' });
+  const meta = metaRow(item);
+  const info = meta.querySelector('.grow');
+  info.dataset.dev = [item.bytes ? fmtSize(item.bytes) : '', item.device].filter(Boolean).join(' · ');
+  info.textContent = [info.dataset.dev, ago(item.ts)].filter(Boolean).join(' · ');
+  meta.append(btn('⬇', 'Save', () => saveFile(item, c)));
+  pinAndDelete(meta, item);
+  c.onclick = () => saveFile(item, c);
+  c.append(el('div', { className: 'frow' }, el('span', { className: 'fico', textContent: fileIcon(item.text) }),
+    el('span', { className: 'fname', textContent: item.text })), meta);
+  return c;
+}
+
+// Downloads the file (with the passphrase) and hands it to the browser as a normal download.
+async function saveFile(item, target) {
+  try {
+    const local = await idb.get(item.id).catch(() => null);   // still uploading: our own copy
+    const blob = local?.file || await (await apiFetch(`/api/files/${item.id}`)).blob();
+    const u = URL.createObjectURL(blob);
+    const a = el('a', { href: u, download: item.text || 'file' });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+    flash(target, 'Saved ✓');
+  } catch (e) {
+    flash(target, e.rejected === 404 ? 'Gone from the server' : 'Download failed', true);
+    console.warn(e);
+  }
+}
+
+// Pictures go to Images (unless the Files tab is open); everything else to Files.
+function sendFiles(list) {
+  const all = [...list];
+  if (!all.length) return;
+  const isImg = (f) => tab !== 'file' && f.type.startsWith('image/');
+  const imgs = all.filter(isImg), files = all.filter((f) => !isImg(f));
+  if (files.length) {
+    const big = files.filter((f) => f.size > MAX_FILE), empty = files.filter((f) => !f.size);
+    if (big.length) alert(`Files can be up to 25 MB. Not sent: ${big.map((f) => f.name).join(', ')}`);
+    else if (empty.length && empty.length === files.length) alert('That file is empty (or is a folder).');
+    const ok = files.filter((f) => f.size && f.size <= MAX_FILE);
+    if (ok.length) {
+      setTab('file');
+      (async () => {
+        for (const f of ok) {
+          const id = newId();
+          try {
+            await idb.put(id, { file: f });
+            queue({ op: 'file', id, item: { id, kind: 'file', text: f.name || 'file', ts: Date.now(), device, bytes: f.size, mime: f.type || '' } });
+          } catch (e) { console.warn(e); alert('Could not read ' + f.name); }
+        }
+      })();
+    }
+  }
+  if (imgs.length) sendImages(imgs);
+}
+
+async function uploadFile(op) {
+  const local = await idb.get(op.id).catch(() => null);
+  if (!local?.file) return { rejected: true };   // local copy lost: nothing to send
+  const f = local.file, parts = Math.ceil(f.size / PART);
+  try {
+    for (let n = 0; n < parts; n++) {
+      await apiFetch(`/api/files/${op.id}/parts/${n}`, {
+        method: 'POST', body: f.slice(n * PART, Math.min(f.size, (n + 1) * PART)),
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    }
+    const it = op.item;
+    const r = await (await apiFetch(`/api/files/${op.id}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: it.text, size: f.size, mime: it.mime || '', parts, ts: it.ts, device: it.device || '' }),
+    })).json();
+    idb.del(op.id).catch(() => {});
+    return r;
+  } catch (e) {
+    if (e.rejected === 404) { alert('Your LinkDrop server needs an update before it can take files. The file waits here until then.'); return { waiting: true }; }
+    if (e.rejected) {
+      idb.del(op.id).catch(() => {});
+      alert(e.rejected === 413 ? 'That file is too large (up to 25 MB).'
+        : e.rejected === 409 ? 'File storage is full: pinned files use all 250 MB. Unpin or delete some files.'
+        : 'The server refused that file.');
+      return { rejected: true };
+    }
+    throw e;
+  }
+}
+
 let drawnSig = '';
 function render() {
   drawnSig = server.ver + '|' + outbox.length + '|' + tab;
@@ -322,7 +432,7 @@ function render() {
   const { pinned, rest } = lists[tab];
   const list = $('list');
   list.replaceChildren();
-  const make = tab === 'img' ? tile : card;
+  const make = tab === 'img' ? tile : tab === 'file' ? fileCard : card;
   const section = (items, label) => {
     if (!items.length) return;
     if (label) list.append(el('div', { className: 'label', textContent: label }));
@@ -336,6 +446,7 @@ function render() {
     msg: 'Nothing yet. Paste a link above.',
     clip: T ? 'Things you copy on your computers show up here.' : 'Copies captured by the LinkDrop desktop app show up here.',
     img: 'Paste, drop or pick (🖼) a screenshot to send it.',
+    file: 'Drop a file here or pick one (📎) to send it. PDF, Word, Excel and more, up to 25 MB.',
   }[tab] }));
   status();
 }
@@ -485,7 +596,7 @@ async function sendImages(files) {
 // ---------- sync ----------
 async function apiFetch(path, opts = {}) {
   const res = await fetch(base + path, {
-    cache: path.startsWith('/api/images/') ? 'default' : 'no-store', ...opts,
+    cache: path.startsWith('/api/images/') || path.startsWith('/api/files/') ? 'default' : 'no-store', ...opts,
     headers: { authorization: 'Bearer ' + pass, ...(opts.headers || {}) },
   });
   if (res.status === 401) { const e = new Error('unauthorized'); e.auth = true; throw e; }
@@ -524,15 +635,18 @@ async function sync() {
   if (busy || !pass) return;
   busy = true; status();
   try {
-    while (outbox.length) {   // send pending changes oldest first
-      const op = outbox[0];
+    for (;;) {   // send pending changes oldest first (files waiting for a server update are skipped)
+      const op = outbox.find((o) => !o.waiting);
+      if (!op) break;
       const r = op.op === 'add' ? await api('POST', '', op.item)
               : op.op === 'img' ? await uploadImage(op)
+              : op.op === 'file' ? await uploadFile(op)
               : op.op === 'pin' ? await api('PATCH', '/' + op.id, { pinned: op.pinned })
               : op.op === 'kind' ? await api('PATCH', '/' + op.id, { kind: op.kind })
               : await api('DELETE', '/' + op.id);
+      if (r.waiting) { op.waiting = true; save(); continue; }
       if (!r.rejected) server = r;
-      outbox.shift(); save();
+      outbox = outbox.filter((o) => o !== op); save();
     }
     const r = await api('GET', server.ver == null ? '' : '?since=' + server.ver);
     if (!r.unchanged && !r.rejected) { server = r; save(); }
@@ -546,7 +660,7 @@ async function sync() {
   const sig = server.ver + '|' + outbox.length + '|' + tab;
   if (sig !== drawnSig) render(); else status();
   // Something was queued while this pass was running: send it now, not on the next poll.
-  if (online && outbox.length) sync();
+  if (online && outbox.some((o) => !o.waiting)) sync();
 }
 
 // Check every minute while the window is visible, and right away when you come back to it.
@@ -581,17 +695,19 @@ input.addEventListener('keydown', (e) => {
     e.preventDefault(); send(input.value); input.value = ''; grow();
   }
 });
-// Pasting into an empty box sends straight away; pasted images always go to Images.
+// Pasting into an empty box sends straight away; pasted pictures go to Images, other files to Files.
 document.addEventListener('paste', (e) => {
   if ($('app').hidden) return;
   const files = [...(e.clipboardData?.files || [])];
-  if (files.some((f) => f.type.startsWith('image/'))) { e.preventDefault(); sendImages(files); return; }
+  if (files.length) { e.preventDefault(); sendFiles(files); return; }
   const t = e.clipboardData?.getData('text');
   if (e.target === input && t && !input.value.trim()) { e.preventDefault(); send(t); }
 });
 $('sendBtn').onclick = () => { send(input.value); input.value = ''; grow(); input.focus(); };
 $('pickBtn').onclick = () => $('file').click();
 $('file').onchange = () => { sendImages($('file').files); $('file').value = ''; };
+$('pickFileBtn').onclick = () => $('anyFile').click();
+$('anyFile').onchange = () => { const fs = [...$('anyFile').files]; $('anyFile').value = ''; if (tab !== 'file') setTab('file'); sendFiles(fs); };
 $('pasteBtn').onclick = async () => {
   try {
     if (navigator.clipboard.read) {
@@ -608,8 +724,8 @@ let dragDepth = 0;
 addEventListener('dragenter', (e) => { if ([...e.dataTransfer.types].includes('Files')) { dragDepth++; $('drop').hidden = false; } });
 addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').hidden = true; } });
 addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('drop').hidden = true; sendImages(e.dataTransfer.files); });
-$('syncBtn').onclick = loop;
+addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; $('drop').hidden = true; sendFiles(e.dataTransfer.files); });
+$('syncBtn').onclick = () => { outbox.forEach((o) => delete o.waiting); save(); loop(); };
 $('setBtn').onclick = () => showLogin('', true);
 
 // ---------- login / settings ----------

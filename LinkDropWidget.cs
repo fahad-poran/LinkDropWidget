@@ -41,6 +41,9 @@ static class Native
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
     [DllImport("user32.dll")] public static extern bool AddClipboardFormatListener(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint f);
+    [DllImport("shell32.dll")] public static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormat(string name);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
 }
@@ -151,7 +154,7 @@ static class Json
 // ---------------------------------------------------------------------------------------- model
 class Item
 {
-    public string Id, Kind, Text, Device;
+    public string Id, Kind, Text, Device, Mime;
     public bool Pinned;
     public long Ts, W, H, Bytes;
     public bool Pending;      // waiting in the outbox
@@ -162,10 +165,11 @@ class Item
 // One queued change. Saved as outbox\<seq>-<id>.op so nothing is lost if the PC goes offline or restarts.
 class Op
 {
-    public string Type;       // msg | img | pin | del
-    public string Id, Text, Name;
+    public string Type;       // msg | clip | img | file | pin | del
+    public string Id, Text, Name, Mime;
     public long Ts, W, H;
     public bool Pinned;
+    public bool Waiting;      // not saved: a file the server can't take yet (old server), skipped until refresh
     public string File;       // path of the .op file
     public string FullPath { get { return Path.ChangeExtension(File, ".full"); } }
     public string ThumbPath { get { return Path.ChangeExtension(File, ".thumb"); } }
@@ -173,7 +177,7 @@ class Op
     public string ToJson()
     {
         return "{\"type\":" + Json.Esc(Type) + ",\"id\":" + Json.Esc(Id) + ",\"text\":" + Json.Esc(Text ?? "") +
-               ",\"name\":" + Json.Esc(Name ?? "") + ",\"ts\":" + Ts + ",\"w\":" + W + ",\"h\":" + H +
+               ",\"name\":" + Json.Esc(Name ?? "") + ",\"mime\":" + Json.Esc(Mime ?? "") + ",\"ts\":" + Ts + ",\"w\":" + W + ",\"h\":" + H +
                ",\"pinned\":" + (Pinned ? "true" : "false") + "}";
     }
 
@@ -181,7 +185,7 @@ class Op
     {
         Dictionary<string, object> d = (Dictionary<string, object>)Json.Parse(json);
         Op o = new Op();
-        o.Type = Json.S(d, "type"); o.Id = Json.S(d, "id"); o.Text = Json.S(d, "text"); o.Name = Json.S(d, "name");
+        o.Type = Json.S(d, "type"); o.Id = Json.S(d, "id"); o.Text = Json.S(d, "text"); o.Name = Json.S(d, "name"); o.Mime = Json.S(d, "mime");
         o.Ts = Json.L(d, "ts"); o.W = Json.L(d, "w"); o.H = Json.L(d, "h"); o.Pinned = Json.B(d, "pinned");
         o.File = file;
         return o;
@@ -200,6 +204,9 @@ class ApiError : Exception
     public int Status;
     public ApiError(int status, string msg) : base(msg) { Status = status; }
 }
+
+// the server answers 404 to the files API: it runs an older LinkDrop and needs an update
+class ServerTooOld : Exception { }
 
 // ---------------------------------------------------------------------------------------- widget
 class Widget : Form
@@ -224,8 +231,11 @@ class Widget : Form
 
     const string RegPath = @"Software\LinkDropWidget";
     const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    static readonly string[] Tabs = { "msg", "clip", "img" };
-    static readonly string[] TabNames = { "Messages", "Clipboard", "Images" };
+    static readonly string[] Tabs = { "msg", "clip", "img", "file" };
+    static readonly string[] TabNames = { "Messages", "Clipboard", "Images", "Files" };
+    const int FilesTab = 3;
+    const long MaxFile = 25L * 1024 * 1024;   // same limits as the server
+    const int PartSize = 1900000;
 
     float s;
     int pad, rowH, headH, footH, btnSz, W;
@@ -241,7 +251,7 @@ class Widget : Form
     bool compact, hoverCompress;   // compressed: narrow, 5 one-line rows, tab icons, no compose / footer
     const int CompactRows = 5;
     int Rows { get { return compact ? CompactRows : maxRows; } }
-    static readonly string[] TabGlyphs = { "", "", "" };
+    static readonly string[] TabGlyphs = { "", "", "", "" };
 
     // ---- data (UI thread) ----
     List<Item> server = new List<Item>();          // last snapshot from the server
@@ -258,6 +268,7 @@ class Widget : Form
     readonly List<Op> outbox = new List<Op>();
     readonly HashSet<string> thumbWanted = new HashSet<string>();
     string copyImageId;
+    readonly List<KeyValuePair<Item, bool>> fileWanted = new List<KeyValuePair<Item, bool>>(); // file to download, true = show in folder
     bool wantRefresh;
     readonly AutoResetEvent wake = new AutoResetEvent(false);
     volatile bool closing;
@@ -723,6 +734,12 @@ class Widget : Form
         }
     }
 
+    // files that waited for a server update are tried again
+    void RetryWaiting()
+    {
+        lock (gate) foreach (Op o in outbox) o.Waiting = false;
+    }
+
     void TogglePinItem(Item it)
     {
         Op op = new Op(); op.Type = "pin"; op.Id = it.Id; op.Pinned = !it.Pinned; op.Ts = DateTimeOffsetNowMs();
@@ -735,7 +752,7 @@ class Widget : Form
         lock (gate)
         {
             Op mine = outbox.Find(delegate (Op o) { return o.Id == it.Id && o.Type != "pin" && o.Type != "del"; });
-            if (mine != null && outbox.IndexOf(mine) > 0) { outbox.Remove(mine); mine.DeleteFiles(); mine = null; it = null; }
+            if (mine != null && (outbox.IndexOf(mine) > 0 || mine.Waiting)) { outbox.Remove(mine); mine.DeleteFiles(); mine = null; it = null; }
         }
         if (it == null) { Rebuild(); FitHeight(); Invalidate(); return; }
         Op op = new Op(); op.Type = "del"; op.Id = it.Id; op.Ts = DateTimeOffsetNowMs();
@@ -771,14 +788,24 @@ class Widget : Form
                 while (!closing)
                 {
                     Op op;
-                    lock (gate) op = outbox.Count > 0 ? outbox[0] : null;
+                    lock (gate) op = outbox.Find(delegate (Op o) { return !o.Waiting; });
                     if (op == null) break;
                     string snap = null;
                     try { snap = Send(op); }
+                    catch (ServerTooOld)
+                    {
+                        // keep the file; try again after a refresh (or a restart) once the server is updated
+                        op.Waiting = true;
+                        Post(delegate { Say("Update your server for files", true); Invalidate(); });
+                        continue;
+                    }
                     catch (ApiError ex)
                     {
                         if (ex.Status == 401 || ex.Status >= 500) throw;
-                        Post(delegate { Say("Server refused an item: " + ex.Message, true); }); // 4xx: dropping it is the only way forward
+                        string what = ex.Status == 413 ? "That file is too large (up to 25 MB)"
+                                    : ex.Status == 409 ? "File storage is full – unpin some files"
+                                    : "Server refused an item: " + ex.Message;
+                        Post(delegate { Say(what, true); }); // 4xx: dropping it is the only way forward
                     }
                     lock (gate) outbox.Remove(op);
                     op.DeleteFiles();
@@ -824,6 +851,26 @@ class Widget : Form
                     }
                 }
 
+                // 5) files to download (and open, or show in their folder)
+                while (!closing)
+                {
+                    KeyValuePair<Item, bool> want;
+                    lock (gate) { if (fileWanted.Count == 0) break; want = fileWanted[0]; }
+                    string path = null, err = null;
+                    try { path = SavePathFor(want.Key); if (path == null) err = "Can't find the Downloads folder"; else if (!File.Exists(path)) DownloadFile(want.Key, path); }
+                    catch (ApiError ex)
+                    {
+                        if (ex.Status == 401 || ex.Status >= 500) { lock (gate) fileWanted.RemoveAt(0); throw; }
+                        err = ex.Status == 404 ? "That file is gone from the server" : "Download failed: " + ex.Message;
+                    }
+                    catch (IOException ex) { err = "Could not save the file: " + ex.Message; }
+                    catch (UnauthorizedAccessException) { err = "Could not save the file (no permission)"; }
+                    lock (gate) fileWanted.RemoveAt(0);
+                    bool reveal = want.Value;
+                    if (err != null) { string e2 = err; Post(delegate { Say(e2, true); RequestRefresh(); }); }
+                    else { string p2 = path; Post(delegate { OpenSaved(p2, reveal); }); }
+                }
+
                 backoff = 0;
                 Post(delegate { syncState = "synced"; lastSync = DateTime.Now; Invalidate(); });
             }
@@ -867,8 +914,85 @@ class Widget : Form
             case "img":
                 if (!File.Exists(op.FullPath) || !File.Exists(op.ThumbPath)) return null;
                 return UploadImage(op);
+            case "file":
+                if (!File.Exists(op.FullPath)) return null;
+                return UploadFile(op);
         }
         return null;
+    }
+
+    // A file goes up in pieces of 1.9 MB (the server's database row limit), then one "finish" call.
+    string UploadFile(Op op)
+    {
+        long size = new FileInfo(op.FullPath).Length;
+        int parts = (int)((size + PartSize - 1) / PartSize);
+        byte[] buf = new byte[Math.Min(size, PartSize)];
+        using (FileStream fs = new FileStream(op.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            for (int n = 0; n < parts && !closing; n++)
+            {
+                int len = (int)Math.Min(PartSize, size - (long)n * PartSize), got = 0;
+                while (got < len) { int k = fs.Read(buf, got, len - got); if (k <= 0) throw new IOException("file changed"); got += k; }
+                HttpWebRequest r = NewRequest("POST", "/api/files/" + op.Id + "/parts/" + n, 120000);
+                r.ContentType = "application/octet-stream";
+                r.ContentLength = len;
+                using (Stream st = r.GetRequestStream()) st.Write(buf, 0, len);
+                try { ReadText(r); }
+                catch (ApiError ex) { if (ex.Status == 404) throw new ServerTooOld(); throw; }
+                int done = n + 1;
+                if (parts > 1) Post(delegate { Say("Sending " + op.Name + " " + (done * 100 / parts) + "%", false); });
+            }
+        }
+        return Api("POST", "/api/files/" + op.Id, "{\"name\":" + Json.Esc(op.Name) + ",\"size\":" + size + ",\"mime\":" + Json.Esc(op.Mime ?? "") +
+                   ",\"parts\":" + parts + ",\"ts\":" + op.Ts + ",\"device\":" + Json.Esc(device) + "}", null);
+    }
+
+    // worker thread: downloads a file to Downloads\LinkDrop (a ".part" file until it is complete)
+    void DownloadFile(Item it, string path)
+    {
+        string tmp = path + ".part";
+        HttpWebRequest r = NewRequest("GET", "/api/files/" + it.Id, 120000);
+        try
+        {
+            using (HttpWebResponse resp = (HttpWebResponse)r.GetResponse())
+            using (Stream st = resp.GetResponseStream())
+            using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+            {
+                byte[] buf = new byte[81920]; int n; long total = 0;
+                while ((n = st.Read(buf, 0, buf.Length)) > 0) { fs.Write(buf, 0, n); total += n; if (total > MaxFile) throw new IOException("too large"); }
+            }
+        }
+        catch (WebException ex)
+        {
+            try { File.Delete(tmp); } catch { }
+            HttpWebResponse resp = ex.Response as HttpWebResponse;
+            if (resp == null) throw;
+            int code = (int)resp.StatusCode; resp.Close();
+            throw new ApiError(code, "HTTP " + code);
+        }
+        catch { try { File.Delete(tmp); } catch { } throw; }
+        if (File.Exists(path)) File.Delete(path);
+        File.Move(tmp, path);
+        MarkFromInternet(path);
+    }
+
+    // Like a browser download: Windows and Office treat the file as from the internet
+    // (Office opens it in Protected View, Windows warns before running it).
+    static void MarkFromInternet(string path)
+    {
+        try
+        {
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = Native.CreateFile(path + ":Zone.Identifier", 0x40000000, 0, IntPtr.Zero, 2, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return;
+                using (FileStream fs = new FileStream(h, FileAccess.Write))
+                {
+                    byte[] b = Encoding.ASCII.GetBytes("[ZoneTransfer]\r\nZoneId=3\r\n");
+                    fs.Write(b, 0, b.Length);
+                }
+            }
+        }
+        catch { }
     }
 
     HttpWebRequest NewRequest(string method, string path, int timeoutMs)
@@ -989,7 +1113,7 @@ class Widget : Form
             Item it = new Item();
             it.Id = Json.S(r, "id"); it.Kind = Json.S(r, "kind"); it.Text = Json.S(r, "text"); it.Device = Json.S(r, "device");
             it.Pinned = Json.B(r, "pinned"); it.Ts = Json.L(r, "ts");
-            it.W = Json.L(r, "w"); it.H = Json.L(r, "h"); it.Bytes = Json.L(r, "bytes");
+            it.W = Json.L(r, "w"); it.H = Json.L(r, "h"); it.Bytes = Json.L(r, "bytes"); it.Mime = Json.S(r, "mime");
             list.Add(it);
         }
         ver = v;
@@ -1117,11 +1241,174 @@ class Widget : Form
 
     void CopyItem(Item it)
     {
+        if (it.Kind == "file") { GetFile(it, false); return; }
         if (it.Kind != "img") { CopyText(it); return; }
         if (it.Pending) { Say("Still uploading", false); return; }
         lock (gate) copyImageId = it.Id;
         wake.Set();
         Say("Copying image...", false);
+    }
+
+    // ------------------------------------------------------------------ files
+    // Click a file: download it to Downloads\LinkDrop (once) and open it. reveal = show it in its folder.
+    void GetFile(Item it, bool reveal)
+    {
+        if (it.Pending) { Say("Still uploading", false); return; }
+        string path = SavePathFor(it);
+        if (path != null && File.Exists(path)) { OpenSaved(path, reveal); return; }
+        lock (gate)
+        {
+            if (fileWanted.Exists(delegate (KeyValuePair<Item, bool> w) { return w.Key.Id == it.Id; })) return;
+            fileWanted.Add(new KeyValuePair<Item, bool>(it, reveal));
+        }
+        wake.Set();
+        Say("Downloading " + it.Text + "...", false);
+    }
+
+    static string downloadsDir;
+    static string DownloadsDir()
+    {
+        if (downloadsDir != null) return downloadsDir;
+        string d = null;
+        try
+        {
+            Guid id = new Guid("374DE290-123F-4565-9164-39C4925E467B"); // FOLDERID_Downloads
+            IntPtr p;
+            if (Native.SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out p) == 0)
+            {
+                d = Marshal.PtrToStringUni(p);
+                Marshal.FreeCoTaskMem(p);
+            }
+        }
+        catch { }
+        if (string.IsNullOrEmpty(d)) d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        return downloadsDir = Path.Combine(d, "LinkDrop");
+    }
+
+    // Where a file is saved: its own name; if another file already has that name, "name (2).ext", ...
+    // A file with the same name and size counts as already downloaded.
+    static string SavePathFor(Item it)
+    {
+        string dir = DownloadsDir();
+        Directory.CreateDirectory(dir);
+        string name = SafeFileName(it.Text);
+        string stem = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
+        for (int i = 1; i < 100; i++)
+        {
+            string p = Path.Combine(dir, i == 1 ? name : stem + " (" + i + ")" + ext);
+            if (!File.Exists(p)) return p;
+            try { if (new FileInfo(p).Length == it.Bytes) return p; } catch { }
+        }
+        return Path.Combine(dir, stem + " " + it.Id + ext);
+    }
+
+    static string SafeFileName(string s)
+    {
+        if (string.IsNullOrEmpty(s)) s = "file";
+        foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+        s = s.Trim().TrimEnd('.');
+        if (s.Length == 0) s = "file";
+        string stem = Path.GetFileNameWithoutExtension(s).ToUpperInvariant();
+        if (Array.IndexOf(new string[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2", "LPT3" }, stem) >= 0) s = "_" + s;
+        if (s.Length > 150) s = s.Substring(0, 150 - Path.GetExtension(s).Length) + Path.GetExtension(s);
+        return s;
+    }
+
+    // types that can run code: saved, but never opened by a click
+    static readonly string[] RunnableExts = { ".exe", ".msi", ".msix", ".appx", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe",
+        ".js", ".jse", ".wsf", ".wsh", ".hta", ".scr", ".pif", ".lnk", ".url", ".reg", ".cpl", ".jar", ".dll", ".sys", ".inf", ".application", ".appref-ms", ".iso", ".img", ".vhd", ".vhdx" };
+
+    void OpenSaved(string path, bool reveal)
+    {
+        bool runnable = Array.IndexOf(RunnableExts, Path.GetExtension(path).ToLowerInvariant()) >= 0;
+        try
+        {
+            if (reveal || runnable)
+            {
+                Process.Start("explorer.exe", "/select,\"" + path + "\"");
+                Say(runnable && !reveal ? "Saved to Downloads\\LinkDrop (not opened: it can run programs)" : "Saved to Downloads\\LinkDrop", false);
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                Say("Opened " + Path.GetFileName(path), false);
+            }
+        }
+        catch (Exception ex) { Say("Could not open: " + ex.Message, true); }
+    }
+
+    static readonly string[] ImageExts = { ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff" };
+
+    static string MimeOf(string name)
+    {
+        switch (Path.GetExtension(name).ToLowerInvariant())
+        {
+            case ".pdf": return "application/pdf";
+            case ".doc": return "application/msword";
+            case ".docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case ".xls": return "application/vnd.ms-excel";
+            case ".xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case ".ppt": return "application/vnd.ms-powerpoint";
+            case ".pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case ".md": return "text/markdown";
+            case ".txt": case ".log": return "text/plain";
+            case ".csv": return "text/csv";
+            case ".json": return "application/json";
+            case ".zip": return "application/zip";
+            case ".jpg": case ".jpeg": return "image/jpeg";
+            case ".png": return "image/png";
+            case ".gif": return "image/gif";
+            case ".webp": return "image/webp";
+            case ".mp3": return "audio/mpeg";
+            case ".mp4": return "video/mp4";
+        }
+        return "application/octet-stream";
+    }
+
+    // Dropped or pasted files: pictures go to Images (unless the Files tab is open), the rest to Files.
+    void SendFiles(IEnumerable<string> paths)
+    {
+        int sent = 0, folders = 0;
+        bool onFiles = tab == FilesTab; // decided once: sending switches to the Files tab
+        foreach (string f in paths)
+        {
+            if (sent >= 10) { Say("Sent the first 10 files", false); break; }
+            if (Directory.Exists(f)) { folders++; continue; }
+            if (!onFiles && Array.IndexOf(ImageExts, Path.GetExtension(f).ToLowerInvariant()) >= 0 && TrySendImageFile(f)) { sent++; continue; }
+            if (QueueFile(f)) sent++;
+        }
+        if (sent == 0 && folders > 0) Say("Folders can't be sent – zip it first", true);
+    }
+
+    bool QueueFile(string f)
+    {
+        try
+        {
+            FileInfo fi = new FileInfo(f);
+            if (!fi.Exists) return false;
+            if (fi.Length == 0) { Say(fi.Name + " is empty", true); return false; }
+            if (fi.Length > MaxFile) { Say("Files can be up to 25 MB (" + fi.Name + " is " + FmtSize(fi.Length) + ")", true); return false; }
+            Op op = new Op(); op.Type = "file"; op.Id = NewId(); op.Ts = DateTimeOffsetNowMs();
+            op.Name = fi.Name; op.Mime = MimeOf(fi.Name);
+            op.File = Path.Combine(OutboxDir, DateTime.UtcNow.Ticks.ToString("D20") + "-" + op.Id + ".op");
+            File.Copy(f, op.FullPath, true); // our own copy: sending survives going offline, a restart, or the original moving
+            tab = FilesTab; scroll = 0; SaveSettings();
+            Queue(op);
+            Say("Sending " + fi.Name + "...", false);
+            return true;
+        }
+        catch (Exception ex) { Say("Could not read " + Path.GetFileName(f) + ": " + ex.Message, true); return false; }
+    }
+
+    void ChooseFiles()
+    {
+        using (OpenFileDialog d = new OpenFileDialog())
+        {
+            d.Title = "Send files to your devices (up to 25 MB each)";
+            d.Multiselect = true;
+            d.Filter = "All files (*.*)|*.*";
+            if (d.ShowDialog(this) == DialogResult.OK) SendFiles(d.FileNames);
+        }
     }
 
     void OpenLink(Item it)
@@ -1170,13 +1457,13 @@ class Widget : Form
             foreach (Op op in outbox)
             {
                 Item it;
-                if (op.Type == "msg" || op.Type == "clip" || op.Type == "img")
+                if (op.Type == "msg" || op.Type == "clip" || op.Type == "img" || op.Type == "file")
                 {
                     if (byId.ContainsKey(op.Id)) { byId[op.Id].Pending = true; continue; }
                     it = new Item();
-                    it.Id = op.Id; it.Kind = op.Type; it.Text = op.Type == "img" ? op.Name : op.Text; it.Device = device;
-                    it.Ts = op.Ts; it.W = op.W; it.H = op.H; it.Pending = true;
-                    try { if (op.Type == "img") it.Bytes = new FileInfo(op.FullPath).Length; } catch { }
+                    it.Id = op.Id; it.Kind = op.Type; it.Text = op.Type == "img" || op.Type == "file" ? op.Name : op.Text; it.Device = device;
+                    it.Ts = op.Ts; it.W = op.W; it.H = op.H; it.Pending = true; it.Mime = op.Mime;
+                    try { if (op.Type == "img" || op.Type == "file") it.Bytes = new FileInfo(op.FullPath).Length; } catch { }
                     view.Add(it); byId[it.Id] = it;
                 }
                 else if (byId.TryGetValue(op.Id, out it))
@@ -1222,8 +1509,8 @@ class Widget : Form
                 string first = (nl >= 0 ? t.Substring(0, nl) : t).Trim();
                 if (first.Length > 300) first = first.Substring(0, 300);
                 if (nl >= 0 && first.Length < 300) first += "  ↵";
-                it.Line = kind == "img" ? (first.Length > 0 ? first : "Image") : first;
-                it.IsLink = kind != "img" && FirstUrl(t) != null;
+                it.Line = kind == "img" ? (first.Length > 0 ? first : "Image") : kind == "file" ? (first.Length > 0 ? first : "File") : first;
+                it.IsLink = (kind == "msg" || kind == "clip") && FirstUrl(t) != null;
                 shown.Add(it);
             }
         matches = shown.Count;
@@ -1290,7 +1577,7 @@ class Widget : Form
     Rectangle TabRect(int i)
     {
         if (compact) return new Rectangle(pad + i * S(30), S(8), S(26), S(22)); // icons in the header line
-        int[] ws = { S(70), S(70), S(58) };
+        int[] ws = { S(70), S(70), S(58), S(40) };
         int x = pad;
         for (int k = 0; k < i; k++) x += ws[k] + S(10);
         return new Rectangle(x, S(38), ws[i], S(22));
@@ -1351,6 +1638,9 @@ class Widget : Form
         return new Rectangle(x, y, btnSz, btnSz);
     }
 
+    // the first hover button: open link (links) or show in folder (files); not in the mini view
+    bool HasPart1(Item it) { return !compact && (it.IsLink || it.Kind == "file"); }
+
     int RowAt(Point p)
     {
         if (p.Y < headH) return -1;
@@ -1363,7 +1653,7 @@ class Widget : Form
         if (row < 0) return 0;
         for (int part = 3; part >= 1; part--)
         {
-            if (part == 1 && (!shown[row].IsLink || compact)) continue;
+            if (part == 1 && !HasPart1(shown[row])) continue;
             if (PartRect(row, part).Contains(p)) return part;
         }
         return 0;
@@ -1439,7 +1729,7 @@ class Widget : Form
                 TextRenderer.DrawText(g, status, fSmall, tabsR, statusBad ? Bad : Warm, L | TextFormatFlags.EndEllipsis);
             else
             {
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < Tabs.Length; i++)
                 {
                     Rectangle t = TabRect(i);
                     bool act = i == tab;
@@ -1448,7 +1738,7 @@ class Widget : Form
                     if (act) RoundFill(g, BAccent, new Rectangle(t.X + S(5), t.Bottom + S(1), t.Width - S(10), S(2)), S(1));
                 }
                 using (SolidBrush db = new SolidBrush(dot))
-                    g.FillEllipse(db, TabRect(2).Right + S(8), S(8) + S(22) / 2 - S(3), S(6), S(6));
+                    g.FillEllipse(db, TabRect(Tabs.Length - 1).Right + S(8), S(8) + S(22) / 2 - S(3), S(6), S(6));
             }
         }
         else
@@ -1472,7 +1762,7 @@ class Widget : Form
         TextRenderer.DrawText(g, onTop ? "" : "", fIcon, pr, onTop ? Bg : hoverPin ? Color.White : Dim, C);
 
         // ---- tabs (full widget; the compressed one shows icons above)
-        for (int i = 0; i < 3 && !compact; i++)
+        for (int i = 0; i < Tabs.Length && !compact; i++)
         {
             Rectangle t = TabRect(i);
             bool act = i == tab;
@@ -1502,7 +1792,8 @@ class Widget : Form
             string empty = syncState == "nosetup" ? "Click here to sign in"
                 : syncState == "signin" ? "Passphrase changed – click to sign in again"
                 : !haveSnapshot ? (syncState == "offline" ? "Offline – will retry" : "Loading...")
-                : tab == 2 ? "No images yet – paste or drop one" : "Nothing here yet";
+                : tab == 2 ? "No images yet – paste or drop one"
+                : tab == FilesTab ? "No files yet – drop one here (up to 25 MB)" : "Nothing here yet";
             if (syncState == "nosetup" && compact)
                 TextRenderer.DrawText(g, empty, fName, new Rectangle(pad, headH, w - 2 * pad, rowH), Accent, L);
             else if (syncState == "nosetup")
@@ -1527,7 +1818,7 @@ class Widget : Form
         TextRenderer.DrawText(g, left, fSmall, new Rectangle(pad, fy, fb.Left - S(8) - pad, footH),
             status != null ? (statusBad ? Bad : Warm) : Faint, L);
         RoundFill(g, hoverFoot ? BAccent : BBtn, fb, S(4));
-        TextRenderer.DrawText(g, "Paste image", fSmall, fb, hoverFoot ? Bg : Color.White, C);
+        TextRenderer.DrawText(g, tab == FilesTab ? "Send file..." : "Paste image", fSmall, fb, hoverFoot ? Bg : Color.White, C);
     }
 
     void PaintRow(Graphics g, int i, int w)
@@ -1554,7 +1845,7 @@ class Widget : Form
         }
         else
         {
-            string glyph = it.IsLink ? "" : it.Kind == "clip" ? "" : "";
+            string glyph = it.Kind == "file" ? "" : it.IsLink ? "" : it.Kind == "clip" ? "" : "";
             TextRenderer.DrawText(g, glyph, fIconSm, new Rectangle(pad, y, S(16), rowH), hov ? Accent : Dim, C);
             textX = pad + S(16) + S(10);
         }
@@ -1563,8 +1854,8 @@ class Widget : Form
         int right = w - pad;
         if (hov)
         {
-            right = (it.IsLink && !compact ? PartRect(i, 1) : PartRect(i, 2)).Left - S(6);
-            if (it.IsLink && !compact) DrawBtn(g, PartRect(i, 1), "", hoverPart == 1, false);
+            right = (HasPart1(it) ? PartRect(i, 1) : PartRect(i, 2)).Left - S(6);
+            if (HasPart1(it)) DrawBtn(g, PartRect(i, 1), it.Kind == "file" ? "" : "", hoverPart == 1, false);
             DrawBtn(g, PartRect(i, 2), it.Pinned ? "" : "", hoverPart == 2, it.Pinned);
             bool armed = armedDel == it.Id;
             Rectangle dr = PartRect(i, 3);
@@ -1599,6 +1890,8 @@ class Widget : Form
         TextRenderer.DrawText(g, it.Line, fName, new Rectangle(textX, line1, right - textX, lineH), Fg, L);
         string meta = it.Kind == "img"
             ? (it.W > 0 ? it.W + "×" + it.H + " · " : "") + (it.Bytes > 0 ? FmtSize(it.Bytes) + " · " : "") + it.Device + " · " + Ago(it.Ts)
+            : it.Kind == "file"
+            ? (it.Bytes > 0 ? FmtSize(it.Bytes) + " · " : "") + (string.IsNullOrEmpty(it.Device) ? "" : it.Device + " · ") + Ago(it.Ts)
             : (string.IsNullOrEmpty(it.Device) ? "" : it.Device + " · ") + Ago(it.Ts);
         if (it.Pending) meta = "waiting to upload · " + meta;
         TextRenderer.DrawText(g, meta, fSmall, new Rectangle(textX, line1 + lineH, right - textX, S(16)), Faint, L);
@@ -1632,6 +1925,12 @@ class Widget : Form
         if (ke.KeyCode == Keys.Enter && !ke.Shift) { ke.SuppressKeyPress = true; SendCompose(); }
         else if (ke.KeyCode == Keys.Escape) { ke.SuppressKeyPress = true; compose.Text = ""; ActiveControl = null; }
         else if (ke.KeyData == (Keys.Control | Keys.V) && ClipboardHasImageOnly()) { ke.SuppressKeyPress = true; PasteImage(); }
+        else if (ke.KeyData == (Keys.Control | Keys.V) && ClipboardHasFiles()) { ke.SuppressKeyPress = true; PasteImage(); }
+    }
+
+    static bool ClipboardHasFiles()
+    {
+        try { return Clipboard.ContainsFileDropList(); } catch { return false; }
     }
 
     static bool ClipboardHasImageOnly()
@@ -1648,10 +1947,15 @@ class Widget : Form
             try
             {
                 if (Clipboard.ContainsFileDropList())
-                    foreach (string f in Clipboard.GetFileDropList()) if (TrySendImageFile(f)) return;
+                {
+                    List<string> files = new List<string>();
+                    foreach (string f in Clipboard.GetFileDropList()) files.Add(f);
+                    SendFiles(files);
+                    return;
+                }
             }
             catch { }
-            Say("No image on the clipboard", true);
+            Say(tab == FilesTab ? "Nothing to send – copy a file first" : "No image on the clipboard", true);
             return;
         }
         SendImage(img, "");
@@ -1671,6 +1975,55 @@ class Widget : Form
             return true;
         }
         catch { return false; }
+    }
+
+    // A picture dragged from a web page: take the address from the page snippet and download it.
+    bool TrySendWebImage(string html)
+    {
+        System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(html,
+            @"<img[^>]*?\ssrc\s*=\s*[""']([^""']+)[""']", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return false;
+        string src = WebUtility.HtmlDecode(m.Groups[1].Value);
+        if (src.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        {
+            int comma = src.IndexOf(',');
+            if (comma < 0 || src.IndexOf(";base64", 0, comma, StringComparison.OrdinalIgnoreCase) < 0) return false;
+            Bitmap b = null;
+            try { b = Decode(Convert.FromBase64String(src.Substring(comma + 1))); } catch { }
+            if (b == null) return false;
+            SendImage(b, "");
+            return true;
+        }
+        if (!src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !src.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return false;
+        Say("Downloading image...", false);
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Bitmap b = null;
+            try
+            {
+                HttpWebRequest r = (HttpWebRequest)WebRequest.Create(src);
+                r.Timeout = 20000; r.ReadWriteTimeout = 20000; r.UserAgent = "Mozilla/5.0";
+                using (WebResponse resp = r.GetResponse())
+                using (Stream st = resp.GetResponseStream())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = st.Read(buf, 0, buf.Length)) > 0) { ms.Write(buf, 0, n); if (ms.Length > 60L * 1024 * 1024) throw new Exception(); }
+                    b = Decode(ms.ToArray());
+                }
+            }
+            catch { }
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (b != null) SendImage(b, "");
+                    else Say("Could not download that image", true);
+                });
+            }
+            catch { if (b != null) b.Dispose(); }
+        });
+        return true;
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -1705,16 +2058,21 @@ class Widget : Form
         try
         {
             string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
-            if (files != null)
-            {
-                int n = 0;
-                foreach (string f in files) { if (n >= 10) break; if (TrySendImageFile(f)) n++; }
-                if (n == 0) Say("Only images can be dropped as files", true);
-                return;
-            }
+            if (files != null) { Activate(); SendFiles(files); return; }
             Image img = e.Data.GetData(DataFormats.Bitmap) as Image;
             if (img != null) { SendImage(new Bitmap(img), ""); return; }
+            // a picture dragged from a browser arrives as a virtual file, not a real one
+            if (e.Data.GetDataPresent("FileContents"))
+            {
+                MemoryStream ms = e.Data.GetData("FileContents") as MemoryStream;
+                Bitmap b = ms != null && ms.Length > 0 && ms.Length <= 60L * 1024 * 1024 ? Decode(ms.ToArray()) : null;
+                if (b != null) { SendImage(b, ""); return; }
+            }
+            string html = e.Data.GetData(DataFormats.Html) as string;
+            if (html != null && TrySendWebImage(html)) return;
             string t = (e.Data.GetData(DataFormats.UnicodeText) ?? e.Data.GetData(DataFormats.Text)) as string;
+            // the mini view has no typing box, so dropped text is sent straight away
+            if (!string.IsNullOrEmpty(t) && compact) { SendText(t); return; }
             if (!string.IsNullOrEmpty(t))
             {
                 Activate(); compose.Focus();
@@ -1739,7 +2097,7 @@ class Widget : Form
         int r = RowAt(e.Location);
         int part = PartAt(r, e.Location);
         int ht = -1;
-        for (int i = 0; i < 3; i++) if (TabRect(i).Contains(e.Location)) ht = i;
+        for (int i = 0; i < Tabs.Length; i++) if (TabRect(i).Contains(e.Location)) ht = i;
         bool hp = PinRect().Contains(e.Location), hr = RefreshRect().Contains(e.Location);
         bool hs = SendRect().Contains(e.Location), hf = FootBtnRect().Contains(e.Location);
         bool hk = CompressRect().Contains(e.Location);
@@ -1778,11 +2136,11 @@ class Widget : Form
 
         if (PinRect().Contains(p)) { TogglePin(); return; }
         if (CompressRect().Contains(p)) { ToggleCompress(); return; }
-        if (RefreshRect().Contains(p)) { ReadConfig(); RequestRefresh(); Invalidate(); return; }
-        for (int i = 0; i < 3; i++) if (TabRect(i).Contains(p)) { SetTab(i); return; }
+        if (RefreshRect().Contains(p)) { ReadConfig(); RetryWaiting(); RequestRefresh(); Invalidate(); return; }
+        for (int i = 0; i < Tabs.Length; i++) if (TabRect(i).Contains(p)) { SetTab(i); return; }
         if (SendRect().Contains(p)) { SendCompose(); return; }
         if (ComposeRect().Contains(p)) { compose.Focus(); return; }
-        if (FootBtnRect().Contains(p)) { PasteImage(); return; }
+        if (FootBtnRect().Contains(p)) { if (tab == FilesTab) ChooseFiles(); else PasteImage(); return; }
         if ((syncState == "nosetup" || syncState == "signin") && (p.Y >= headH || p.Y < S(32))) { ShowSignIn(); return; }
 
         int r = RowAt(p);
@@ -1790,7 +2148,7 @@ class Widget : Form
         if (part != 0)
         {
             Item it = shown[r];
-            if (part == 1) OpenLink(it);
+            if (part == 1) { if (it.Kind == "file") GetFile(it, true); else OpenLink(it); }
             else if (part == 2) TogglePinItem(it);
             else if (armedDel == it.Id) { armedDel = null; DeleteItem(it); }
             else { armedDel = it.Id; armedUntil = DateTime.Now.AddSeconds(3); Say("Click again to delete", false); }
@@ -2096,7 +2454,7 @@ class Widget : Form
                 y = (int)k.GetValue("Y", int.MinValue);
                 onTop = (int)k.GetValue("OnTop", 0) == 1;
                 startHidden = (int)k.GetValue("Hidden", 0) == 1;
-                tab = Math.Max(0, Math.Min(2, (int)k.GetValue("Tab", 0)));
+                tab = Math.Max(0, Math.Min(Tabs.Length - 1, (int)k.GetValue("Tab", 0)));
                 maxRows = Math.Max(4, Math.Min(12, (int)k.GetValue("Rows", 8)));
                 capture = (int)k.GetValue("Capture", 1) == 1;
                 compact = (int)k.GetValue("Compact", 0) == 1;

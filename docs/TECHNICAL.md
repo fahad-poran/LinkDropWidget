@@ -36,6 +36,19 @@ and starts it. No admin rights. Running it again updates; sign-in and settings a
 - Clipboard text already in the list is kept once: the server moves the existing item to the top
   (keeping its id and pin), and the widget shows it that way right away.
 - Images are shrunk to at most 2560 px and 1.8 MB before upload; a thumbnail is uploaded too.
+- Files (up to 25 MB) are copied into the outbox, then sent in pieces of 1.9 MB plus a final
+  "finish" call. On a server without the files API (404) the file waits until the server is updated
+  and **⟳** is clicked.
+
+## Files
+
+- Dropped or pasted files: pictures go to Images (unless the Files tab is open); everything else to Files.
+- Clicking a file downloads it to `Downloads\LinkDrop` (once; a file with the same name and size is
+  reused) and opens it. The folder button opens Explorer with the file selected instead.
+- Downloads are marked as coming from the internet (`Zone.Identifier`, like a browser download), so
+  Office opens them in Protected View and Windows warns before running them.
+- Files that can run code (`.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.lnk`, `.reg`, …)
+  are never opened by a click; Explorer shows them instead.
 
 ## Why it is so light (about 3–8 MB of RAM)
 
